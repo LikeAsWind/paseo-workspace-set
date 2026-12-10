@@ -4,7 +4,9 @@
   "private": true,
   "description": "Full-stack multi-workspace orchestration plugin for Paseo inspired by DeepSeek Super-agent and Magpie routing.",
   "scripts": {
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "verify:upstream": "node scripts/verify-upstream.mjs"
   },
   "devDependencies": {
     "@getpaseo/plugin": "0.20.2",
@@ -15,6 +17,10 @@
     "react": "19.1.0",
     "react-native": "0.81.5",
     "typescript": "^5.9.3",
+    "vitest": "^4.1.8",
     "zod": "^4.4.3"
+  },
+  "engines": {
+    "node": "^22.19.0 || >=24.0.0"
   }
 }
