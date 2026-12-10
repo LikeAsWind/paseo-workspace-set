@@ -1,0 +1,7 @@
+{
+  "id": "workspace-set",
+  "description": "Bind multiple workspaces into a scoped full-stack set orchestrated by a Super-agent with Magpie-style intent routing.",
+  "requirements": {
+    "paseo": ">=0.20.2"
+  }
+}
