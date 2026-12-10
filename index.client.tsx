@@ -23,19 +23,19 @@ function WorkspaceSetSidebarItem({ currentScreen, openScreen }: PluginSidebarIte
 export default function contribute(client: PluginClientContext) {
   client.addScreen({
     id: "workspace-set-router",
-    title: "Workspace Set",
+    title: "工作区集合",
     Component: RouterScreen,
   });
 
   client.addSidebarHeaderItem({
     id: "workspace-set-router",
-    title: "Workspace Set",
+    title: "工作区集合",
     Component: WorkspaceSetSidebarItem,
   });
 
   client.addWorkspacePanel({
     id: "workspace-set",
-    title: "Workspace Set",
+    title: "工作区集合",
     icon: "Layers",
     context: "workspace",
     locations: ["workspace", "explorer"],

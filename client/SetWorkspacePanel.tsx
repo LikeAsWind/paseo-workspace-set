@@ -12,12 +12,15 @@ import {
 import type { PluginState, WorkspaceMember } from "../shared/schema";
 import { Button, errorMessage, Glyph, memberStatus, Notice, Pill, Press, useAction, useUi } from "./ui";
 
-type PanelTab = "workers" | "contracts" | "attention";
+type PanelTab = "workers" | "contracts" | "attention" | "github";
+
+import { GithubSettingsPanel } from "./GithubSettingsPanel";
 
 const TABS: Array<[PanelTab, string]> = [
   ["workers", "端侧状态"],
   ["contracts", "共享契约"],
   ["attention", "待决事项"],
+  ["github", "GitHub 监听"],
 ];
 
 export function SetWorkspacePanel({ theme, layout, navigation, openScreen }: PluginWorkspacePanelProps) {
@@ -171,6 +174,7 @@ export function SetWorkspacePanel({ theme, layout, navigation, openScreen }: Plu
         })}
       </View>
       <ScrollView contentContainerStyle={{ padding, gap: 12 }}>
+        {tab === "github" ? <GithubSettingsPanel set={activeSet} ui={ui} onSaved={refresh} /> : null}
         {tab === "workers" ? (
           <>
             <Button
