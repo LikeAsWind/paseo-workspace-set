@@ -12,15 +12,18 @@ import {
   toggleWireRpc,
   upsertContractRpc,
 } from "./shared/rpc";
+import { currentState, runtimeFor, closeRuntimes } from "./server/paseo/manager";
+import { registerGithubRpc } from "./server/paseo/github-rpc";
 import { ROLE_DEFAULT_RULES } from "./shared/schema";
 
 export default function contribute(server: PluginServerContext) {
   const unbindHooks = registerOrchestrationHooks(server);
+  registerGithubRpc(server);
 
-  server.handle(listStateRpc, async () => readPluginState());
+  server.handle(listStateRpc, async (_input, { paseo }) => currentState(paseo));
 
-  server.handle(saveSetRpc, async ({ id, name, orchestratorWorkspaceId, backgroundWorkers, members }) => {
-    return mutatePluginState((state) => {
+  server.handle(saveSetRpc, async ({ id, name, orchestratorWorkspaceId, backgroundWorkers, members }, { paseo }) => {
+    const updated = await mutatePluginState((state) => {
       const existing = id ? state.sets.find((s) => s.id === id) : undefined;
       if (existing) {
         existing.name = name;
@@ -77,6 +80,9 @@ export default function contribute(server: PluginServerContext) {
       state.activeSetId = created.id;
       return created;
     });
+    const runtime = await runtimeFor(paseo, updated.id);
+    await runtime.idle();
+    return runtime.project(updated);
   });
 
   server.handle(setActiveSetRpc, async ({ setId }) => {
@@ -86,8 +92,12 @@ export default function contribute(server: PluginServerContext) {
     });
   });
 
-  server.handle(toggleWireRpc, async ({ setId, workspaceId, enabled }) => {
-    return mutatePluginState((state) => {
+  server.handle(toggleWireRpc, async ({ setId, workspaceId, enabled }, { paseo }) => {
+    const runtime = await runtimeFor(paseo, setId);
+    if (!enabled) for (const ticket of runtime.store.tickets.open()) {
+      if (runtime.store.triggers.get(ticket.origin.triggerId)?.meta.workspaceId === workspaceId) runtime.stop(ticket.id);
+    }
+    const updated = await mutatePluginState((state) => {
       const set = state.sets.find((s) => s.id === setId);
       if (!set) throw new Error(`Set ${setId} not found`);
       const member = set.members.find((m) => m.workspaceId === workspaceId);
@@ -99,6 +109,10 @@ export default function contribute(server: PluginServerContext) {
       }
       return set;
     });
+    runtime.update(updated);
+    if (enabled) runtime.pause(false);
+    await runtime.idle();
+    return runtime.project(updated);
   });
 
   server.handle(upsertContractRpc, async ({ setId, key, body, updatedBy }) => {
@@ -119,76 +133,72 @@ export default function contribute(server: PluginServerContext) {
   });
 
   server.handle(resolveAttentionRpc, async ({ setId, attentionId, decision, message }, { paseo }) => {
-    const updated = await mutatePluginState((state) => {
-      const set = state.sets.find((s) => s.id === setId);
-      if (!set) throw new Error(`Set ${setId} not found`);
-      const att = set.attentions.find((a) => a.id === attentionId);
-      if (!att) throw new Error(`Attention ${attentionId} not found`);
-      att.status = decision;
-      const member = set.members.find((m) => m.workspaceId === att.workspaceId);
-      if (member) {
-        member.status = decision === "allow" ? "working" : "idle";
-        member.flowDirection = decision === "allow" ? "outbound" : "idle";
-      }
-      return { set, att };
+    const state = await readPluginState(), set = state.sets.find(item => item.id === setId);
+    const attention = set?.attentions.find(item => item.id === attentionId);
+    if (!attention || attention.status !== "pending") throw new Error("审批项不存在或已处理");
+    await paseo.agents.ref(attention.agentId).respondToPermission({ requestId: attention.requestId,
+      response: decision === "allow" ? { behavior: "allow" } : { behavior: "deny", message: message || "人工拒绝" } });
+    return mutatePluginState(current => {
+      const updated = current.sets.find(item => item.id === setId)!;
+      updated.attentions.find(item => item.id === attentionId)!.status = decision;
+      return updated;
     });
-
-    await paseo.agents.ref(updated.att.agentId).respondToPermission({
-      requestId: updated.att.requestId,
-      response:
-        decision === "allow"
-          ? { behavior: "allow" }
-          : { behavior: "deny", message: message || "人工在 Workspace Set 面板拒绝了该操作。" },
-    });
-
-    return updated.set;
   });
 
   server.handle(bindOrchestratorRpc, async ({ setId, agentId, workspaceId }, { paseo }) => {
+    const snapshot = await paseo.agents.ref(agentId).refresh();
+    if (!snapshot || snapshot.agent.workspaceId !== workspaceId) throw new Error("协调者不属于指定工作区");
     await paseo.agents
       .ref(agentId)
       .setMetadata({ "workspace-set/role": "orchestrator", "workspace-set.setId": setId });
 
-    return mutatePluginState((state) => {
+    const updated = await mutatePluginState((state) => {
       const set = state.sets.find((s) => s.id === setId);
       if (!set) throw new Error(`Set ${setId} not found`);
       set.orchestratorAgentId = agentId;
       set.orchestratorWorkspaceId = workspaceId;
       return set;
     });
+    const runtime = await runtimeFor(paseo, updated.id);
+    await paseo.agents.ref(agentId).reload();
+    await runtime.idle();
+    return runtime.project(updated);
   });
 
-  server.handle(pauseSetWorkersRpc, async ({ setId }) => {
-    return mutatePluginState((state) => {
-      const set = state.sets.find((s) => s.id === setId);
-      if (!set) throw new Error(`Set ${setId} not found`);
-      for (const m of set.members) {
-        m.manuallyStopped = true;
-        m.status = "idle";
-        m.flowDirection = "idle";
-      }
+  server.handle(pauseSetWorkersRpc, async ({ setId }, { paseo }) => {
+    const runtime = await runtimeFor(paseo, setId);
+    runtime.pause(true);
+    for (const ticket of runtime.store.tickets.open()) runtime.stop(ticket.id);
+    const set = await mutatePluginState(state => {
+      const set = state.sets.find(item => item.id === setId)!;
+      for (const member of set.members) member.manuallyStopped = true;
       return set;
     });
+    runtime.update(set);
+    await runtime.idle();
+    return runtime.project(set);
   });
 
   server.handle(syncSetContractsRpc, async ({ setId }, { paseo }) => {
     const state = await readPluginState();
     const set = state.sets.find((s) => s.id === setId);
     if (!set) throw new Error(`Set ${setId} not found`);
-    let notified = 0;
-    const summary = set.contracts.map((c) => `- ${c.key}:\n${c.body}`).join("\n");
-    for (const m of set.members) {
-      if (m.wireEnabled && m.workerAgentId && !m.manuallyStopped) {
-        await paseo.agents
-          .ref(m.workerAgentId)
-          .send(`[共享契约广播]\n${summary || "当前暂无新增契约"}`);
-        notified += 1;
-      }
+    const runtime = await runtimeFor(paseo, setId);
+    const summary = set.contracts.map(contract => contract.key + ":\n" + contract.body).join("\n");
+    const workers = new Set<string>();
+    for (const ticket of runtime.store.tickets.open()) {
+      const workspaceId = runtime.store.triggers.get(ticket.origin.triggerId)?.meta.workspaceId;
+      if (!set.members.some(member => member.workspaceId === workspaceId && member.wireEnabled && !member.manuallyStopped)) continue;
+      runtime.engine.note(ticket.id, "共享契约：\n" + (summary || "暂无共享契约"));
+      workers.add(String(workspaceId));
     }
+    runtime.passes.request();
+    const notified = workers.size;
     return { notifiedWorkers: notified };
   });
 
-  return () => {
+  return async () => {
     unbindHooks();
+    await closeRuntimes();
   };
 }

@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { GithubSettingsSchema } from "./github";
 
 export const RoleEnum = z.enum(["frontend", "backend", "mobile", "agent", "shared"]);
 export type WorkspaceRole = z.infer<typeof RoleEnum>;
@@ -10,6 +11,7 @@ export const FlowDirectionEnum = z.enum(["idle", "outbound", "inbound"]);
 export type FlowDirection = z.infer<typeof FlowDirectionEnum>;
 
 export const WorkspaceMemberSchema = z.object({
+  github: GithubSettingsSchema.optional(),
   workspaceId: z.string().min(1),
   alias: z.string().min(1),
   cwd: z.string().min(1),

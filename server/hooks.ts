@@ -1,132 +1,91 @@
+/** Paseo lifecycle boundary; task semantics belong to the copied Superagent Engine. */
 import type { PluginServerContext } from "@getpaseo/plugin/server";
-import { isSafeReadOnlyCommand, latestOutputText, shellCommand } from "./inspect";
-import { createOrchestratorTools } from "./router-tools";
+import { randomUUID } from "node:crypto";
+import { createOrchestratorTools, createWorkerTools } from "./router-tools";
+import { runtimeFor } from "./paseo/manager";
+import { PROMPTS } from "./paseo/prompts";
 import { getSetById, mutatePluginState } from "./store";
 
 export function registerOrchestrationHooks(server: PluginServerContext) {
-  // 1. Inject Workspace Set context & cross-workspace tools ONLY for the designated Orchestrator
-  const offOpen = server.addHook("agent.open.before", async ({ request }) => {
-    const setId = request.metadata?.["workspace-set.setId"];
-    const role = request.metadata?.["workspace-set/role"];
-    if (typeof setId !== "string" || role !== "orchestrator") {
-      return;
-    }
-
+  const offOpen = server.addHook("agent.open.before", async ({ request }, { paseo }) => {
+    const setId = request.metadata?.["workspace-set.setId"], role = request.metadata?.["workspace-set/role"];
+    if (typeof setId !== "string" || (role !== "orchestrator" && role !== "worker")) return;
     const set = await getSetById(setId);
     if (!set) return;
-
-    const manifest = set.members
-      .map(
-        (m) =>
-          `- [${m.role}] ${m.alias} (workspaceId: ${m.workspaceId}, cwd: ${m.cwd}, wire: ${
-            m.wireEnabled ? "ON" : "OFF"
-          }, rule: ${m.intentRule})`
-      )
-      .join("\n");
-
-    const contractsText =
-      set.contracts.length > 0
-        ? set.contracts.map((c) => `### ${c.key}\n${c.body}`).join("\n\n")
-        : "暂无共享契约";
-
-    const appendix = [
-      `你当前担任 Workspace Set「${set.name}」的 Super-agent 协调者（Orchestrator）。`,
-      `你只负责拆解目标、维护共享契约，并通过 dispatch_to_workspace 调度以下受控工作区（严禁越界触达集合外目录）：\n${manifest}`,
-      `当前已同步的跨端共享契约：\n${contractsText}`,
-      `工作准则：派发后等待系统通过 agent.turn.after 自动回传各端结果，不要轮询；若某端报告阻塞，请汇总并提示用户处理。`,
-    ].join("\n\n");
-
-    return {
-      ...request,
-      appendSystemPrompt: [...(request.appendSystemPrompt ?? []), appendix],
-      tools: [...request.tools, ...createOrchestratorTools(setId)],
-    };
+    const runtime = await runtimeFor(paseo, setId);
+    let tools;
+    if (role === "orchestrator") {
+      if (request.agentId !== set.orchestratorAgentId) return;
+      tools = createOrchestratorTools(setId, runtime);
+    } else {
+      const ticketId = request.metadata["workspace-set.ticketId"], assignmentId = request.metadata["workspace-set.assignmentId"];
+      if (typeof ticketId !== "string" || typeof assignmentId !== "string" || runtime.worker(ticketId)?.agentId !== request.agentId) return;
+      tools = createWorkerTools(setId, runtime, ticketId, assignmentId);
+    }
+    const ticketId = request.metadata["workspace-set.ticketId"];
+    const ticket = typeof ticketId === "string" ? runtime.store.tickets.get(ticketId) : undefined;
+    const github = ticket ? runtime.github.forTicket(ticket)?.member.github : undefined;
+    const githubInstruction = github ? "GitHub execution identity: invoke the configured CLI executable " + JSON.stringify(github.cli)
+      + " for ALL GitHub operations instead of another gh on PATH. Target repository is " + github.repository + "; account @" + github.login
+      + ". Use git author " + github.login + " <" + github.noreply + "> unless the task explicitly names another author. Repo/identity metadata is provided through GH_REPO and DSH_SUPERAGENT_* variables. Report pr_number only for this repository." : "";
+    const sections = [PROMPTS.shared, PROMPTS[role], PROMPTS.subscriptions, PROMPTS.replies,
+      role === "orchestrator" ? PROMPTS.dispatch : PROMPTS.work,
+      PROMPTS["team/communication"], PROMPTS["team/scope"], PROMPTS["team/delivery"],
+      "Paseo port: use the tools actually listed for this session. DSH CLI is unavailable; any DSH_SUPERAGENT_* variables provided are compatibility metadata. "
+        + "Use the operator's configured Git identity. GitHub sources are enabled only for explicitly configured workspace repositories; Feishu is unavailable. "
+        + "For a workspace task use dispatch_to_workspace. Route GitHub candidate cards with orchestrator_route; read discussion/<trigger_id> before deciding. Use orchestrator_reply for a result or question in the original GitHub conversation; do not dispatch a new task to bypass source admission. Use orchestrator_read for full inputs. Never treat a completed turn as completed work; report ready explicitly after verification.",
+      JSON.stringify({ workspace_set: set.name, members: set.members.map(member => ({ workspaceId: member.workspaceId, role: member.role,
+        rule: member.intentRule, enabled: member.wireEnabled && !member.manuallyStopped })), contracts: set.contracts }),
+      githubInstruction,
+    ];
+    return { ...request, tools: [...request.tools, ...tools], appendSystemPrompt: [...request.appendSystemPrompt ?? [], sections.join("\n\n")] };
   });
-
-  // 2. Automatically sync Worker turn results back to the Orchestrator
-  const offTurnAfter = server.addHook("agent.turn.after", async (event, { paseo }) => {
-    const setId = event.agent.metadata?.["workspace-set.setId"];
-    const parentId = event.agent.metadata?.["workspace-set.parentAgentId"];
-    const memberRole = event.agent.metadata?.["workspace-set/memberRole"];
-    if (
-      typeof setId !== "string" ||
-      typeof parentId !== "string" ||
-      event.agent.metadata?.["workspace-set/role"] !== "worker"
-    ) {
-      return;
-    }
-
-    const workerRef = paseo.agents.ref(event.agent.id);
-    const page = await workerRef.timeline.refetch({ direction: "tail", limit: 1, wholeTurns: true });
-    const turnItems = page.entries
-      .filter((entry) => entry.turnId === event.turnId)
-      .map((entry) => entry.item as Record<string, unknown>);
-    const summary = latestOutputText(turnItems) || `轮次结束（状态：${event.outcome.kind}）`;
-
-    let shouldNotifyParent = true;
-    await mutatePluginState((state) => {
-      const set = state.sets.find((s) => s.id === setId);
-      const member = set?.members.find((m) => m.workspaceId === event.agent.workspaceId);
-      if (member) {
-        if (member.manuallyStopped) {
-          shouldNotifyParent = false;
-          return;
-        }
-        member.status = event.outcome.kind === "completed" ? "completed" : "blocked";
-        member.flowDirection = "inbound";
-        member.lastReport = summary.slice(0, 300);
-        member.updatedAt = new Date().toISOString();
-      }
-    });
-
-    if (shouldNotifyParent) {
-      const roleLabel = typeof memberRole === "string" ? memberRole : "worker";
-      await paseo.agents.ref(parentId).send(
-        `[Worker 自动回传] 角色=${roleLabel} | workspaceId=${event.agent.workspaceId} | 状态=${event.outcome.kind}\n摘要：\n${summary.slice(0, 1800)}`
-      );
-    }
+  const offBefore = server.addHook("agent.turn.before", async ({ agent }, { paseo }) => {
+    const { metadata } = agent;
+    if (metadata["workspace-set/role"] !== "worker") return;
+    const setId = metadata["workspace-set.setId"], ticketId = metadata["workspace-set.ticketId"];
+    if (typeof setId !== "string" || typeof ticketId !== "string") return;
+    const runtime = await runtimeFor(paseo, setId), binding = runtime.worker(ticketId);
+    if (binding?.agentId !== agent.id) return;
+    const ticket = runtime.store.tickets.get(ticketId);
+    if (!ticket || ticket.ended) return;
+    runtime.engine.inputsRead(ticketId, ticket.inputs.flatMap(input => input.kind === "trigger" && input.readAt === null ? [input.id] : []));
   });
-
-  // 3. Intercept Worker permission requests: auto-allow safe read-only commands, queue others for human attention
-  const offPermBefore = server.addHook("agent.permission.before", async (event, { paseo }) => {
-    const setId = event.agent.metadata?.["workspace-set.setId"];
-    if (typeof setId !== "string" || event.agent.metadata?.["workspace-set/role"] !== "worker") {
-      return;
-    }
-
-    const cmd = shellCommand(event.request as { kind?: string; command?: string; input?: unknown });
-    if (cmd && isSafeReadOnlyCommand(cmd)) {
-      await paseo.agents.ref(event.agent.id).respondToPermission({
-        requestId: event.request.id,
-        response: { behavior: "allow" },
-      });
-      return;
-    }
-
-    await mutatePluginState((state) => {
-      const set = state.sets.find((s) => s.id === setId);
-      if (!set) return;
-      const member = set.members.find((m) => m.workspaceId === event.agent.workspaceId);
-      if (member) {
-        member.status = "blocked";
-        member.flowDirection = "inbound";
-      }
-      set.attentions.unshift({
-        id: `att-${Date.now()}`,
-        workspaceId: event.agent.workspaceId || "unknown",
-        agentId: event.agent.id,
-        requestId: event.request.id,
-        title: `${event.agent.title || "Worker"} 需要人工确认`,
-        detail: cmd ? `请求执行命令：${cmd}` : `权限/提问类型：${event.request.kind}`,
-        status: "pending",
-        createdAt: new Date().toISOString(),
-      });
+  const offAfter = server.addHook("agent.turn.after", async ({ agent, turnId, outcome }, { paseo }) => {
+    const { metadata } = agent;
+    if (metadata["workspace-set/role"] !== "worker") return;
+    const setId = metadata["workspace-set.setId"], ticketId = metadata["workspace-set.ticketId"], assignmentId = metadata["workspace-set.assignmentId"];
+    if (typeof setId !== "string" || typeof ticketId !== "string" || typeof assignmentId !== "string") return;
+    const runtime = await runtimeFor(paseo, setId);
+    if (runtime.worker(ticketId)?.agentId !== agent.id) return;
+    const page = turnId ? await paseo.agents.ref(agent.id).timeline.refetch({ direction: "tail", limit: 1, wholeTurns: true }) : undefined;
+    const summary = (page?.entries ?? []).filter(entry => entry.turnId === turnId).map(entry => {
+      const item = entry.item as Record<string, unknown>;
+      return item.kind === "assistant_message" && typeof item.text === "string" ? item.text : "";
+    }).filter(Boolean).join("\n");
+    await runtime.turnEnded(ticketId, assignmentId, outcome, summary);
+  });
+  const offPermission = server.addHook("agent.permission.before", async ({ agent, request }, { paseo }) => {
+    const setId = agent.metadata["workspace-set.setId"];
+    if (agent.metadata["workspace-set/role"] !== "worker" || typeof setId !== "string") return;
+    const runtime = await runtimeFor(paseo, setId), ticketId = agent.metadata["workspace-set.ticketId"];
+    if (typeof ticketId !== "string" || runtime.worker(ticketId)?.agentId !== agent.id || runtime.store.tickets.get(ticketId)?.ended) return;
+    // Keep native provider approval. No shell-prefix auto-allow: DSH permissions are not portable to Paseo.
+    await mutatePluginState(state => {
+      const set = state.sets.find(item => item.id === setId)!;
+      if (set.attentions.some(item => item.agentId === agent.id && item.requestId === request.id)) return;
+      const origin = runtime.store.triggers.get(runtime.store.tickets.get(ticketId)!.origin.triggerId)!;
+      set.attentions.push({ id: randomUUID(), workspaceId: String(origin.meta.workspaceId), agentId: agent.id,
+        requestId: request.id, title: (agent.title || "Worker") + " 需要人工确认", detail: JSON.stringify(request), status: "pending", createdAt: new Date().toISOString() });
     });
   });
-
-  return () => {
-    offOpen();
-    offTurnAfter();
-    offPermBefore();
-  };
+  const offPermissionAfter = server.addHook("agent.permission.after", async ({ agent, requestId, resolution }) => {
+    const setId = agent.metadata["workspace-set.setId"];
+    if (typeof setId !== "string") return;
+    await mutatePluginState(state => {
+      const attention = state.sets.find(set => set.id === setId)?.attentions.find(item => item.agentId === agent.id && item.requestId === requestId);
+      if (attention) attention.status = resolution.behavior === "allow" ? "allow" : "deny";
+    });
+  });
+  return () => { offOpen(); offBefore(); offAfter(); offPermission(); offPermissionAfter(); };
 }

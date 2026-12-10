@@ -1,5 +1,6 @@
 import { defineRpc } from "@getpaseo/plugin";
 import { z } from "zod";
+import { GithubInputSchema, GithubSettingsSchema } from "./github";
 import { PluginStateSchema, RoleEnum, WorkspaceSetSchema } from "./schema";
 
 export const listStateRpc = defineRpc({
@@ -94,3 +95,8 @@ export const syncSetContractsRpc = defineRpc({
     notifiedWorkers: z.number().int(),
   }),
 });
+
+export const discoverGithubRpc = defineRpc({ name: "workspace_set.github.discover", input: z.object({ setId: z.string(), workspaceId: z.string() }), output: z.object({ repository: z.string().nullable() }) });
+export const checkGithubRpc = defineRpc({ name: "workspace_set.github.check", input: z.object({ setId: z.string(), workspaceId: z.string(), config: GithubInputSchema }), output: GithubSettingsSchema });
+export const saveGithubRpc = defineRpc({ name: "workspace_set.github.save", input: z.object({ setId: z.string(), workspaceId: z.string(), config: GithubInputSchema }), output: WorkspaceSetSchema });
+export const githubStatusRpc = defineRpc({ name: "workspace_set.github.status", input: z.object({ setId: z.string() }), output: z.array(z.object({ workspaceId: z.string(), repository: z.string(), sourceId: z.string(), enabled: z.boolean(), login: z.string(), status: z.string(), detail: z.string() })) });
