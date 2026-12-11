@@ -1,21 +1,13 @@
 import { useSessionRpc as useRpc } from "../SessionScope";
-/** Console decisions (with kinds + 24h window filters) and sources (with inline GitHub config & executor pause). */
+/** Console decisions with kind and time filters. */
 
 import { useCallback, useEffect, useState } from "react";
 import { Text, View } from "react-native";
-import type { ConsoleDecision, ConsoleSettings, ConsoleSourceStatus } from "../../shared/console";
-import {
-  consoleDecisionDismissRpc,
-  consoleDecisionsRpc,
-  consoleExecutorPauseRpc,
-  consoleSourcesRpc,
-} from "../../shared/rpc";
-import type { WorkspaceSet } from "../../shared/schema";
-import { GithubSettingsPanel } from "../GithubSettingsPanel";
+import type { ConsoleDecision } from "../../shared/console";
+import { consoleDecisionDismissRpc, consoleDecisionsRpc } from "../../shared/rpc";
 import { Button, Notice, Pill, Switch, errorMessage, useAction, type Ui } from "../ui";
-import { Management, SettingsEditor, SourceActions } from "./Management";
-import { decisionMark, sourceMark } from "./marks";
-import { ConfirmPress, LoadMore, Section, When, toneColor } from "./widgets";
+import { decisionMark } from "./marks";
+import { ConfirmPress, LoadMore, When } from "./widgets";
 
 type KindFilter = "work" | "stop" | "ignore" | "unavailable";
 const KINDS: [KindFilter, string][] = [
@@ -145,151 +137,6 @@ function DecisionRow({ ui, decision, onOpenThread, onDismiss }: {
           <ConfirmPress ui={ui} title="忽略此问题" confirmTitle="确认忽略？不再提示" onConfirm={onDismiss} />
         ) : null}
       </View>
-    </View>
-  );
-}
-
-export function Sources({
-  ui,
-  setId,
-  activeSet,
-  onSetUpdated,
-}: {
-  ui: Ui;
-  setId: string;
-  activeSet?: WorkspaceSet;
-  onSetUpdated?: () => Promise<void>;
-}) {
-  const sources = useRpc(consoleSourcesRpc);
-  const pause = useRpc(consoleExecutorPauseRpc);
-  const action = useAction();
-  const [items, setItems] = useState<ConsoleSourceStatus[]>([]);
-  const [settings, setSettings] = useState<ConsoleSettings | null>(null);
-  const [showGithubConfig, setShowGithubConfig] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-
-  const load = useCallback(async () => {
-    try {
-      const page = await sources({ setId });
-      setItems(page.items);
-      setSettings(page.settings);
-      setError(null);
-    } catch (e) {
-      setError(errorMessage(e));
-    }
-  }, [sources, setId]);
-
-  useEffect(() => {
-    void load();
-    const timer = setInterval(() => { void load(); }, 15000);
-    return () => clearInterval(timer);
-  }, [load]);
-
-  if (!settings) return <Notice ui={ui} icon={error ? "CircleAlert" : "spinner"} message={error || "正在加载来源…"} danger={!!error} />;
-
-  return (
-    <View style={{ gap: 20 }}>
-      {error ? <Notice ui={ui} icon="CircleAlert" message={error} danger /> : null}
-      <Section
-        ui={ui}
-        title="事件来源"
-        count={items.length}
-        right={
-          activeSet ? (
-            <Button
-              ui={ui}
-              size="sm"
-              title={showGithubConfig ? "收起 GitHub 配置" : "配置 GitHub 监听"}
-              icon={showGithubConfig ? "ChevronUp" : "Settings"}
-              variant={showGithubConfig ? "secondary" : "primary"}
-              onPress={() => setShowGithubConfig((v) => !v)}
-            />
-          ) : null
-        }
-      >
-        {items.length === 0 ? (
-          <Notice ui={ui} icon="GitBranch" message="尚未配置外部事件来源，可点击右上角配置 GitHub 仓库监听。" />
-        ) : (
-          <View style={{ gap: 10 }}>
-            {items.map((source) => <View key={source.id} style={{ gap: 8 }}><SourceRow ui={ui} source={source} />{source.enabled && source.repository && source.login ? <SourceActions ui={ui} setId={setId} sourceId={source.id} /> : null}</View>)}
-          </View>
-        )}
-      </Section>
-
-      {showGithubConfig && activeSet ? (
-        <View style={[ui.inset, { padding: 14 }]}>
-          <GithubSettingsPanel
-            set={activeSet}
-            ui={ui}
-            onSaved={async () => {
-              await load();
-              await onSetUpdated?.();
-            }}
-          />
-        </View>
-      ) : null}
-
-      <Section
-        ui={ui}
-        title="执行器与策略配置"
-        right={
-          <Button
-            ui={ui}
-            size="sm"
-            title={settings.paused ? "恢复执行器" : "暂停执行器"}
-            icon={settings.paused ? "Play" : "Pause"}
-            variant={settings.paused ? "primary" : "secondary"}
-            busy={action.busy === "pause"}
-            disabled={action.busy !== null}
-            onPress={() =>
-              action.run("pause", async () => {
-                await pause({ setId, paused: !settings.paused });
-                await load();
-              })
-            }
-          />
-        }
-      >
-        <SettingsEditor key={setId} ui={ui} setId={setId} initial={settings} onSaved={async () => { await load(); await onSetUpdated?.(); }} />
-      </Section>
-      <Management key={setId} ui={ui} setId={setId} />
-    </View>
-  );
-}
-
-function SourceRow({ ui, source }: { ui: Ui; source: ConsoleSourceStatus }) {
-  const mark = sourceMark(source.state);
-  return (
-    <View style={[ui.card, { padding: 14, gap: 6 }]}>
-      <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8, flexWrap: "wrap" }}>
-        <View style={{ flexDirection: "row", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-          <Pill ui={ui} tone={mark.tone} label={mark.label} />
-          <Text style={ui.bodyStrong}>{source.title}</Text>
-          {source.login ? <Text style={ui.hint}>@{source.login}</Text> : null}
-        </View>
-        <Text style={ui.label}>
-          24h 收到 {source.stats.received} · 过滤 {source.stats.filtered}
-        </Text>
-      </View>
-      {source.health.some((item) => item.detail) ? (
-        <Text style={source.state === "error" ? ui.error : ui.hint}>{source.health.find((item) => item.detail)?.detail}</Text>
-      ) : null}
-      {source.stats.lastAt ? (
-        <Text style={ui.hint}>最近事件：{source.stats.lastAt.slice(0, 19).replace("T", " ")}</Text>
-      ) : null}
-      {source.filtered.length ? (
-        <View style={[ui.inset, { padding: 10, gap: 4 }]}>
-          <Text style={ui.label}>最近被过滤</Text>
-          {source.filtered.map((item) => (
-            <Text key={item.id} style={ui.hint} numberOfLines={2}>
-              {item.reason ? `（${item.reason}）` : ""}{item.preview}
-            </Text>
-          ))}
-        </View>
-      ) : null}
-      {source.dropped.length ? (
-        <Text style={ui.error}>有 {source.dropped.length} 条回复被丢弃，见工单详情。</Text>
-      ) : null}
     </View>
   );
 }

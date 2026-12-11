@@ -21,7 +21,9 @@ import {
 } from "../shared/rpc";
 import type {PluginState, WorkspaceMember} from "../shared/schema";
 import {BindOrchestratorModal, DispatchModal, SetPicker} from "./ActionModals";
-import {Decisions, Sources} from "./console/Decisions";
+import {Decisions} from "./console/Decisions";
+import {Listening} from "./console/Listening";
+import {SettingsPage} from "./console/Management";
 import {Overview} from "./console/Overview";
 import {ThreadDetail, Threads} from "./console/Threads";
 import {TicketDetail, Tickets} from "./console/Tickets";
@@ -55,7 +57,7 @@ interface HostWorkspaceItem {
   cwd?: string;
 }
 
-type NavTab = "routing" | "overview" | "tickets" | "threads" | "decisions" | "sources";
+type NavTab = "routing" | "overview" | "tickets" | "threads" | "decisions" | "sources" | "settings";
 type Detail = { kind: "thread"; key: string; title: string; projectId?: string } | { kind: "ticket"; id: string; title: string };
 type SearchResult = { type: "thread" | "ticket" | "trigger"; ref: string; title: string };
 
@@ -65,7 +67,8 @@ const NAV_TABS: Array<[NavTab, string]> = [
   ["tickets", "工单"],
   ["threads", "消息线程"],
   ["decisions", "路由记录"],
-  ["sources", "监听与设置"],
+  ["sources", "监听"],
+  ["settings", "设置"],
 ];
 
 export function RouterScreen({
@@ -806,7 +809,8 @@ export function RouterScreen({
                 {nav === "tickets" ? <Tickets ui={ui} setId={activeSet.id} onOpenTicket={openTicket} /> : null}
                 {nav === "threads" ? <Threads ui={ui} setId={activeSet.id} onOpenThread={openThread} /> : null}
                 {nav === "decisions" ? <Decisions ui={ui} setId={activeSet.id} onOpenThread={openThread} /> : null}
-                {nav === "sources" ? <Sources key={activeSet.id + activeSet.selectedSessionId + scope.projectId} ui={ui} setId={activeSet.id} activeSet={activeSet} onSetUpdated={loadData} /> : null}
+                {nav === "sources" ? <Listening ui={ui} set={activeSet} onSetUpdated={loadData} /> : null}
+                {nav === "settings" ? <SettingsPage ui={ui} setId={activeSet.id} onSetUpdated={loadData} /> : null}
                 </> : null}
               </>
             ) : (

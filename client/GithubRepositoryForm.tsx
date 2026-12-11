@@ -1,25 +1,21 @@
 import { useRpc } from "@getpaseo/plugin/client";
 import { TextInput } from "@getpaseo/plugin/client/ui";
-import { useCallback, useEffect, useState } from "react";
+import { useState } from "react";
 import { Text, View } from "react-native";
 import { GithubInputSchema, GithubSettingsSchema } from "../shared/github";
-import { checkGithubRpc, discoverGithubRpc, githubStatusRpc, saveGithubRpc } from "../shared/rpc";
-import type { WorkspaceMember, WorkspaceSet } from "../shared/schema";
-import { Button, Notice, Pill, SectionHeader, Switch, errorMessage, useAction, type Ui } from "./ui";
+import { checkGithubRpc, discoverGithubRpc, saveGithubRpc } from "../shared/rpc";
+import type { WorkspaceMember } from "../shared/schema";
+import { Button, Pill, Switch, useAction, type Ui } from "./ui";
 
-type Status = { workspaceId: string; status: string; detail: string; login: string };
-
-function RepositoryForm({
+export function GithubRepositoryForm({
   setId,
   member,
   ui,
-  status,
   onSaved,
 }: {
   setId: string;
   member: WorkspaceMember;
   ui: Ui;
-  status?: Status;
   onSaved(): Promise<void>;
 }) {
   const discover = useRpc(discoverGithubRpc);
@@ -45,39 +41,10 @@ function RepositoryForm({
     ["observeCi", "接收默认分支 CI"],
   ] as const;
 
-  const statusTone =
-    status?.status === "error"
-      ? "danger"
-      : status?.status === "ready"
-        ? "success"
-        : status?.status === "starting"
-          ? "warning"
-          : "muted";
-  const statusLabel =
-    status?.status === "ready"
-      ? "监听中"
-      : status?.status === "error"
-        ? "监听异常"
-        : status?.status === "starting"
-          ? "检查中"
-          : "未监听";
-
   return (
-    <View style={[ui.card, { padding: 14, gap: 12 }]}>
-      <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
-        <View style={{ flexDirection: "row", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-          <Text style={ui.title}>{member.alias}</Text>
-          <Pill ui={ui} tone="neutral" label="执行节点" />
-          <Pill ui={ui} tone={statusTone} label={statusLabel} />
-          {status?.login ? <Text style={ui.hint}>@{status.login}</Text> : null}
-        </View>
-      </View>
-
-      <Text style={status?.status === "error" ? ui.error : ui.hint}>
-        {status?.detail || "尚未配置监听"}
-      </Text>
-
-      <View style={[ui.inset, { padding: 12, gap: 10 }]}>
+    <View style={{ gap: 14 }}>
+      <View style={[ui.inset, { padding: 14, gap: 12 }]}>
+        <Text accessibilityRole="header" style={ui.bodyStrong}>仓库与连接</Text>
         <View style={{ gap: 6 }}>
           <Text style={ui.label}>GitHub 仓库（owner/repo）</Text>
           <View style={{ flexDirection: ui.compact ? "column" : "row", gap: 8 }}>
@@ -110,21 +77,6 @@ function RepositoryForm({
           </View>
         </View>
 
-        <View style={{ gap: 6 }}>
-          <Text style={ui.label}>允许发起工作的 GitHub 账号</Text>
-          <TextInput
-            accessibilityLabel={`${member.alias} 允许的 GitHub 账号`}
-            style={ui.input}
-            value={allowed}
-            placeholder="alice, bob"
-            placeholderTextColor={ui.c.foregroundMuted}
-            onChangeText={setAllowed}
-          />
-          <Text style={ui.hint}>
-            用空格或逗号分隔。默认只有名单账号明确 @ 监听账号才会接单；建议使用独立机器人账号。
-          </Text>
-        </View>
-
         <View style={{ flexDirection: ui.compact ? "column" : "row", gap: 10 }}>
           <View style={{ flex: 2, gap: 6 }}>
             <Text style={ui.label}>GitHub CLI 命令或路径</Text>
@@ -149,18 +101,30 @@ function RepositoryForm({
             />
           </View>
         </View>
-        <Text style={ui.hint}>使用该 CLI 已登录的账号，不在插件中填写或保存 Token。</Text>
+        <Text style={ui.hint}>监听使用 GitHub CLI 当前登录的账号。</Text>
       </View>
 
-      <View style={[ui.inset, { padding: 12, gap: 6 }]}>
+      <View style={[ui.inset, { padding: 14, gap: 12 }]}>
+        <Text accessibilityRole="header" style={ui.bodyStrong}>接收范围</Text>
         <Switch
           ui={ui}
           value={draft.enabled}
           label="启用此仓库监听"
-          detail="启用后会处理已授权请求并回复原 GitHub 讨论；断开连线或暂停集合会停单"
           accessibilityLabel={`${member.alias} 启用 GitHub 监听`}
           onChange={(enabled) => setDraft({ ...draft, enabled })}
         />
+        <View style={{ gap: 6 }}>
+          <Text style={ui.label}>允许发起工作的 GitHub 账号</Text>
+          <TextInput
+            accessibilityLabel={`${member.alias} 允许的 GitHub 账号`}
+            style={ui.input}
+            value={allowed}
+            placeholder="alice, bob"
+            placeholderTextColor={ui.c.foregroundMuted}
+            onChangeText={setAllowed}
+          />
+          <Text style={ui.hint}>用空格或逗号分隔。默认接收名单账号明确 @ 监听账号的请求。</Text>
+        </View>
         <View style={{ flexDirection: ui.compact ? "column" : "row", flexWrap: "wrap", gap: 8, paddingTop: 4 }}>
           {fields.map(([field, label]) => (
             <View key={field} style={{ minWidth: ui.compact ? undefined : "46%" }}>
@@ -174,7 +138,7 @@ function RepositoryForm({
             </View>
           ))}
         </View>
-        <Text style={ui.hint}>观察开关用于接收没有 @ 的事件，默认仅观察，不自动创建新任务。</Text>
+        <Text style={ui.hint}>这些开关接收没有 @ 的事件，接单由当前策略决定。</Text>
       </View>
 
       {checked ? <Pill ui={ui} tone="success" icon="Check" label={checked} /> : null}
@@ -209,75 +173,6 @@ function RepositoryForm({
           }}
         />
       </View>
-    </View>
-  );
-}
-
-export function GithubSettingsPanel({
-  set,
-  ui,
-  onSaved,
-}: {
-  set: WorkspaceSet;
-  ui: Ui;
-  onSaved(): Promise<void>;
-}) {
-  const readStatus = useRpc(githubStatusRpc);
-  const [statuses, setStatuses] = useState<Status[]>([]);
-  const [error, setError] = useState<string | null>(null);
-
-  const refresh = useCallback(async () => {
-    try {
-      setStatuses(await readStatus({ setId: set.id }));
-      setError(null);
-    } catch (err) {
-      setError(errorMessage(err));
-    }
-  }, [readStatus, set.id]);
-
-  useEffect(() => {
-    void refresh();
-    const timer = setInterval(() => {
-      void refresh();
-    }, 15000);
-    return () => clearInterval(timer);
-  }, [refresh]);
-
-  return (
-    <View style={{ gap: 12 }}>
-      <SectionHeader
-        ui={ui}
-        title="GitHub 仓库监听"
-        count={set.members.length}
-        right={
-          <Button
-            ui={ui}
-            size="sm"
-            title="刷新状态"
-            icon="RefreshCw"
-            onPress={() => {
-              void refresh();
-            }}
-          />
-        }
-      />
-      <Text style={ui.hint}>
-        每个仓库分别监听，任务交给对应工作区。配置保存前会检查本地 origin、gh 身份及仓库权限。
-      </Text>
-      {error ? <Notice ui={ui} message={error} danger /> : null}
-      {set.members.map((member) => (
-        <RepositoryForm
-          key={member.workspaceId + JSON.stringify(member.github)}
-          setId={set.id}
-          member={member}
-          ui={ui}
-          status={statuses.find((status) => status.workspaceId === member.workspaceId)}
-          onSaved={async () => {
-            await onSaved();
-            await refresh();
-          }}
-        />
-      ))}
     </View>
   );
 }
