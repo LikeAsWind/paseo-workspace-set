@@ -238,6 +238,45 @@ it("opens project coordinators before their mapping exists and injects the proje
   expect(reopened.appendSystemPrompt.join("\n")).toContain("You coordinate one project");
 });
 
+it("shows pending native approvals from coordinators only in their own session and project", async () => {
+  const { save, create, input, hooks, handlers, paseo, autoAgent } = await boot();
+  const set = await save({ ...input, members: [...input.members, { ...input.members[0], workspaceId: "api", alias: "api" }] });
+  const first = await create(set.id, "First"), second = await create(set.id, "Second");
+  const { projectRuntimeFor } = await import("../server/paseo/manager");
+  const project = await projectRuntimeFor(paseo, set.id, second.selectedSessionId!, "web");
+  const agent = (id: string, projectId?: string) => ({ id, title: null, workspaceId: second.orchestratorWorkspaceId, metadata: {
+    "workspace-set.setId": set.id, "workspace-set.sessionId": second.selectedSessionId,
+    "workspace-set/role": "orchestrator", "workspace-set.projectId": projectId,
+  } });
+  const root = agent(second.orchestratorAgentId!), child = agent(project.coordinatorAgentId!, "web");
+  const request = async (owner: ReturnType<typeof agent>, id: string, kind: string, actions?: object[]) =>
+    hooks.get("agent.permission.before")({ agent: owner, request: { id, provider: "codex", name: kind, kind, actions } }, { paseo });
+  await request(root, "root-permission", "tool");
+  await request(child, "project-plan", "plan", [{ id: "implement", label: "Implement", behavior: "allow" }]);
+  await request(child, "project-plan", "plan");
+  await request(agent("old-or-unrelated-agent"), "foreign-permission", "tool");
+
+  const { currentState } = await import("../server/paseo/manager");
+  const firstView = (await currentState(paseo, { sessionId: first.selectedSessionId })).sets[0];
+  const secondView = (await currentState(paseo, { sessionId: second.selectedSessionId })).sets[0];
+  const projectView = (await currentState(paseo, { sessionId: second.selectedSessionId, projectId: "web" })).sets[0];
+  expect(firstView.attentions).toEqual([]);
+  expect(secondView.attentions.map(item => item.requestId)).toEqual(["root-permission", "project-plan"]);
+  expect(projectView.attentions).toMatchObject([{ requestId: "project-plan", inConversationOnly: true }]);
+
+  const respondToPermission = vi.fn(async (_response: unknown) => {});
+  Object.assign(autoAgent, { respondToPermission });
+  const resolve = handlers.get("workspace_set.attention.resolve");
+  const rootApproval = secondView.attentions[0]!;
+  await expect(resolve({ setId: set.id, sessionId: first.selectedSessionId, attentionId: rootApproval.id, decision: "allow" }, { paseo })).rejects.toThrow("当前会话");
+  await expect(resolve({ setId: set.id, sessionId: second.selectedSessionId, attentionId: projectView.attentions[0]!.id, decision: "allow" }, { paseo })).rejects.toThrow("原对话");
+  expect(respondToPermission).not.toHaveBeenCalled();
+  await resolve({ setId: set.id, sessionId: second.selectedSessionId, attentionId: rootApproval.id, decision: "allow" }, { paseo });
+  expect(respondToPermission).toHaveBeenCalledWith({ requestId: "root-permission", response: { behavior: "allow" } });
+  await hooks.get("agent.permission.after")({ agent: child, requestId: "project-plan", resolution: { behavior: "deny" } });
+  expect((await currentState(paseo, { sessionId: second.selectedSessionId })).sets[0].attentions.map(item => item.status)).toEqual(["allow", "deny"]);
+});
+
 it("does not decorate unknown or foreign coordinator identities", async () => {
   const { save, input, hooks, paseo } = await boot();
   const set = await save(input);

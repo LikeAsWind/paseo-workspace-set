@@ -622,7 +622,7 @@ export function RouterScreen({
                       <View style={[ui.card, { flex: 1, padding: 16, gap: 14 }]}>
                         <SectionHeader ui={ui} title="待决审批" count={pendingAttentions.length} />
                         {pendingAttentions.length === 0 ? (
-                          <Notice ui={ui} icon="ShieldCheck" message="当前无待决审批项，Super-agent 与各 Worker 正在自主推进。" />
+                          <Notice ui={ui} icon="ShieldCheck" message="当前查看范围内没有待处理的审批。" />
                         ) : (
                           <View style={{ gap: 10 }}>
                             {pendingAttentions.map((att) => (
@@ -632,6 +632,9 @@ export function RouterScreen({
                                   <Pill ui={ui} tone="warning" label="待审批" />
                                 </View>
                                 <Text style={ui.body}>{att.detail}</Text>
+                                {att.inConversationOnly ? (
+                                  <Button ui={ui} size="sm" title="在对话中处理" icon="ArrowUpRight" onPress={() => openAgent(att.agentId)} />
+                                ) : <>
                                 <TextInput
                                   accessibilityLabel={`审批备注 ${att.title}`}
                                   placeholder="可选：填写审批备注或拒绝原因…"
@@ -653,6 +656,8 @@ export function RouterScreen({
                                       action.run(`resolve:${att.id}:allow`, async () => {
                                         await resolveAttention({
                                           setId: activeSet.id,
+                                          sessionId: activeSet.selectedSessionId,
+                                          projectId: scope.projectId,
                                           attentionId: att.id,
                                           decision: "allow",
                                           message: attentionNotes[att.id]?.trim() || undefined,
@@ -673,6 +678,8 @@ export function RouterScreen({
                                       action.run(`resolve:${att.id}:deny`, async () => {
                                         await resolveAttention({
                                           setId: activeSet.id,
+                                          sessionId: activeSet.selectedSessionId,
+                                          projectId: scope.projectId,
                                           attentionId: att.id,
                                           decision: "deny",
                                           message: attentionNotes[att.id]?.trim() || undefined,
@@ -682,6 +689,7 @@ export function RouterScreen({
                                     }
                                   />
                                 </View>
+                                </>}
                               </View>
                             ))}
                           </View>

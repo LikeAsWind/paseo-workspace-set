@@ -137,6 +137,9 @@ export function SetWorkspacePanel({ theme, layout, navigation, openScreen }: Plu
                 <View key={att.id} style={[ui.card, { padding: 12, gap: 8, borderColor: ui.c.statusWarning }]}>
                   <Text style={ui.bodyStrong}>{att.title}</Text>
                   <Text style={ui.hint}>{att.detail}</Text>
+                  {att.inConversationOnly ? (
+                    <Button ui={ui} size="sm" title="在对话中处理" icon="ArrowUpRight" onPress={() => navigation?.openAgent?.({ agentId: att.agentId, focusHost })} />
+                  ) : <>
                   <TextInput
                     accessibilityLabel={`审批备注 ${att.title}`}
                     placeholder="可选备注…"
@@ -155,7 +158,7 @@ export function SetWorkspacePanel({ theme, layout, navigation, openScreen }: Plu
                       disabled={action.busy !== null}
                       onPress={() =>
                         action.run(`allow:${att.id}`, async () => {
-                          await resolveAttention({ setId: activeSet.id, attentionId: att.id, decision: "allow", message: attentionNotes[att.id]?.trim() || undefined });
+                          await resolveAttention({ setId: activeSet.id, sessionId: activeSet.selectedSessionId, attentionId: att.id, decision: "allow", message: attentionNotes[att.id]?.trim() || undefined });
                           await refresh();
                         })
                       }
@@ -169,12 +172,13 @@ export function SetWorkspacePanel({ theme, layout, navigation, openScreen }: Plu
                       disabled={action.busy !== null}
                       onPress={() =>
                         action.run(`deny:${att.id}`, async () => {
-                          await resolveAttention({ setId: activeSet.id, attentionId: att.id, decision: "deny", message: attentionNotes[att.id]?.trim() || undefined });
+                          await resolveAttention({ setId: activeSet.id, sessionId: activeSet.selectedSessionId, attentionId: att.id, decision: "deny", message: attentionNotes[att.id]?.trim() || undefined });
                           await refresh();
                         })
                       }
                     />
                   </View>
+                  </>}
                 </View>
               ))}
             </View>

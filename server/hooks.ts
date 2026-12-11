@@ -61,32 +61,50 @@ export function registerOrchestrationHooks(server: PluginServerContext) {
     await runtime.turnEnded(ticketId, assignmentId, outcome, summary);
   });
   const offPermission = server.addHook("agent.permission.before", async ({ agent, request }, { paseo }) => {
-    const setId = agent.metadata["workspace-set.setId"];
-    if (agent.metadata["workspace-set/role"] !== "worker" || typeof setId !== "string") return;
-    if (!(await getSetById(setId))) return;
-    const runtime = await runtimeFor(paseo, setId, undefined, agent.metadata["workspace-set.sessionId"] as string | undefined, agent.metadata["workspace-set.projectId"] as string | undefined), ticketId = agent.metadata["workspace-set.ticketId"];
-    if (typeof ticketId !== "string" || runtime.worker(ticketId)?.agentId !== agent.id || runtime.store.tickets.get(ticketId)?.ended) return;
+    const setId = agent.metadata["workspace-set.setId"], role = agent.metadata["workspace-set/role"];
+    if ((role !== "worker" && role !== "orchestrator") || typeof setId !== "string") return;
+    const set = await getSetById(setId);
+    if (!set) return;
+    const sessionId = agent.metadata["workspace-set.sessionId"] as string | undefined;
+    const projectId = agent.metadata["workspace-set.projectId"] as string | undefined;
+    const session = selectedSession(set, sessionId);
+    if (!session || (projectId && (!session.workspaceIds.includes(projectId) || !session.projects[projectId]))) return;
+    const runtime = await runtimeFor(paseo, setId, undefined, sessionId, projectId);
+    const ticketId = agent.metadata["workspace-set.ticketId"];
+    let workspaceId = projectId || agent.workspaceId || "";
+    let workerTicketId: string | undefined;
+    if (role === "worker") {
+      if (typeof ticketId !== "string" || runtime.worker(ticketId)?.agentId !== agent.id) return;
+      const ticket = runtime.store.tickets.get(ticketId);
+      if (!ticket || ticket.ended) return;
+      workerTicketId = ticketId;
+      const origin = runtime.store.triggers.get(ticket.origin.triggerId);
+      if (typeof origin?.meta.workspaceId === "string") workspaceId = origin.meta.workspaceId;
+    } else if (runtime.coordinatorAgentId !== agent.id) return;
+    const approverLabel = agent.title || (role === "worker" ? "Worker" : projectId ? "项目协调器" : "主协调器");
+    const inConversationOnly = request.kind === "question" || request.kind === "mode" || Boolean(request.actions?.length);
     // Keep native provider approval. No shell-prefix auto-allow: DSH permissions are not portable to Paseo.
-    await mutatePluginState(state => {
-      const set = state.sets.find(item => item.id === setId)!;
-      if (set.attentions.some(item => item.agentId === agent.id && item.requestId === request.id)) return;
-      const origin = runtime.store.triggers.get(runtime.store.tickets.get(ticketId)!.origin.triggerId)!;
-      runtime.events?.emit({
-        eventType: "agent.permission.requested",
-        sessionId: runtime.sessionId,
-        projectId: runtime.projectId,
-        ticketId,
-        agentId: agent.id,
-        coordinatorId: runtime.coordinatorAgentId ?? undefined,
-        source: String(origin.meta.workspaceId),
-        target: runtime.coordinatorAgentId ?? "human",
-        flowKind: "error",
-        status: "warning",
-        summary: `${agent.title || "Worker"} 请求人工审批`,
-        payload: { requestId: request.id },
-      });
-      set.attentions.push({ id: randomUUID(), workspaceId: String(origin.meta.workspaceId), agentId: agent.id,
-        requestId: request.id, title: (agent.title || "Worker") + " 需要人工确认", detail: JSON.stringify(request), status: "pending", createdAt: new Date().toISOString() });
+    const recorded = await mutatePluginState(state => {
+      const current = state.sets.find(item => item.id === setId && !item.deletion);
+      if (!current || current.attentions.some(item => item.agentId === agent.id && item.requestId === request.id)) return false;
+      current.attentions.push({ id: randomUUID(), workspaceId, agentId: agent.id, requestId: request.id,
+        title: `${approverLabel} · ${request.title || (request.kind === "plan" ? "计划待审批" : "需要人工确认")}`,
+        detail: JSON.stringify(request), inConversationOnly, status: "pending", createdAt: new Date().toISOString() });
+      return true;
+    });
+    if (recorded) runtime.events?.emit({
+      eventType: "agent.permission.requested",
+      sessionId: runtime.sessionId,
+      projectId: runtime.projectId,
+      ticketId: workerTicketId,
+      agentId: agent.id,
+      coordinatorId: runtime.coordinatorAgentId ?? undefined,
+      source: workspaceId || agent.id,
+      target: "human",
+      flowKind: "error",
+      status: "warning",
+      summary: `${approverLabel} 请求人工审批`,
+      payload: { requestId: request.id },
     });
   });
   const offPermissionAfter = server.addHook("agent.permission.after", async ({ agent, requestId, resolution }) => {

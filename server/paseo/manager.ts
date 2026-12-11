@@ -132,7 +132,7 @@ export async function currentState(paseo: Paseo, selection: { sessionId?: string
           state: ticket.ended?.outcome || latestReport(ticket)?.state || "working" }] : [];
       }));
     const peers = [...groups.get(set.id)!.runtimes.values()].filter(item => item.sessionId === runtime.sessionId);
-    const agents = new Set(peers.flatMap(item => [item.coordinatorAgentId, ...item.store.tickets.list().map(ticket => item.worker(ticket.id)?.agentId)]));
+    const agents = new Set(peers.filter(item => !projectId || item.projectId === projectId).flatMap(item => [item.coordinatorAgentId, ...item.store.tickets.list().map(ticket => item.worker(ticket.id)?.agentId)]));
     view.attentions = view.attentions.filter(attention => agents.has(attention.agentId));
     if (runtime.isControl) view.members = view.members.map(member => {
       const project = peers.find(item => item.projectId === member.workspaceId);

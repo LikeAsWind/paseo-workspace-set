@@ -71,6 +71,7 @@ export const AttentionItemSchema = z.object({
   requestId: z.string(),
   title: z.string(),
   detail: z.string(),
+  inConversationOnly: z.boolean().optional(),
   status: z.enum(["pending", "allow", "deny"]).default("pending"),
   createdAt: z.string(),
 });
