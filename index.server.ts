@@ -243,21 +243,21 @@ export default function contribute(server: PluginServerContext) {
     const currentSet = (await readPluginState()).sets.find(set => set.id === setId);
     if (!currentSet || currentSet.deletion) throw new Error("集合不存在或正在删除");
     sessionId ||= selectedSession(currentSet)?.id;
+    if (!sessionId) throw new Error("请先创建协调会话，再更换主协调器");
+    if (!selectedSession(currentSet, sessionId)) throw new Error("协调会话不属于当前集合");
     await attachCoordinator(paseo, setId, agentId, workspaceId, sessionId);
 
     const updated = await mutatePluginState((state) => {
       const set = state.sets.find((s) => s.id === setId);
       if (!set || set.deletion) throw new Error(`Set ${setId} not found or deleting`);
-      if (sessionId) {
-        set.sessions = sessionsOf(set);
-        const session = selectedSession(set, sessionId);
-        if (!session) throw new Error("协调会话不存在");
-        session.agentId = agentId; session.workspaceId = workspaceId;
-        if ((set.defaultSessionId || set.orchestratorAgentId) === sessionId) { set.defaultSessionId = sessionId; set.orchestratorAgentId = agentId; set.orchestratorWorkspaceId = workspaceId; }
-      } else { set.orchestratorAgentId = agentId; set.orchestratorWorkspaceId = workspaceId; }
+      set.sessions = sessionsOf(set);
+      const session = selectedSession(set, sessionId);
+      if (!session) throw new Error("协调会话不存在");
+      session.agentId = agentId; session.workspaceId = workspaceId;
+      if ((set.defaultSessionId || set.orchestratorAgentId) === sessionId) { set.defaultSessionId = sessionId; set.orchestratorAgentId = agentId; set.orchestratorWorkspaceId = workspaceId; }
       return set;
     });
-    if (sessionId) await paseo.agents.ref(agentId).setMetadata({ "workspace-set.sessionId": sessionId });
+    await paseo.agents.ref(agentId).setMetadata({ "workspace-set.sessionId": sessionId });
     const runtime = await runtimeFor(paseo, updated.id, undefined, sessionId);
     await paseo.agents.ref(agentId).reload();
     await runtime.idle();

@@ -50,6 +50,14 @@ it("saves collection configuration without creating a coordinator", async () => 
   expect(workspaces.create).not.toHaveBeenCalled();
 });
 
+it("requires a coordination session before binding an existing conversation", async () => {
+  const { save, input, handlers, paseo, agent, readPluginState } = await boot();
+  const set = await save(input);
+  await expect(handlers.get("workspace_set.orchestrator.bind")({ setId: set.id, agentId: "router", workspaceId: "root" }, { paseo })).rejects.toThrow("请先创建协调会话");
+  expect(agent.setMetadata).not.toHaveBeenCalled();
+  expect((await readPluginState()).sets[0].sessions).toEqual([]);
+});
+
 it("creates independent sessions in one visible native workspace", async () => {
   const { save, create, input, workspaces, reused, readPluginState, paseo } = await boot();
   const set = await save(input);
@@ -157,21 +165,29 @@ it("rejects using a task worker as coordinator", async () => {
 });
 
 it("keeps project requester identity in sync after replacing the main coordinator", async () => {
-  const { save, create, input, paseo, handlers, agent } = await boot();
+  const { save, create, input, paseo, handlers, agent, reused, readPluginState } = await boot();
   const set = await save({ ...input, members: [...input.members, { ...input.members[0], workspaceId: "api", alias: "api" }] });
-  const session = await create(set.id);
+  const defaultSession = await create(set.id, "Default");
+  const session = await create(set.id, "Second");
+  expect(session.sessions!.find(item => item.id === session.selectedSessionId)!.projects).toEqual({});
+  expect(reused.agents.create).toHaveBeenCalledOnce();
   const { runtimeFor, hierarchyFor } = await import("../server/paseo/manager");
   const root = await runtimeFor(paseo, set.id, undefined, session.selectedSessionId);
   const parent = root.dispatch("web", "Build"); await root.idle();
+  expect(reused.agents.create).toHaveBeenCalledOnce();
   const hierarchy = await hierarchyFor(paseo, set.id, session.selectedSessionId);
   const first = await hierarchy.delegate(parent.ticketId, "web", "First", "first");
+  expect(reused.agents.create).toHaveBeenCalledTimes(2);
+  expect((await readPluginState()).sets[0].sessions!.find(item => item.id === defaultSession.selectedSessionId)!.projects).toEqual({});
   const project = await runtimeFor(paseo, set.id, undefined, session.selectedSessionId, "web");
   await handlers.get("workspace_set.orchestrator.bind")({ setId: set.id, sessionId: session.selectedSessionId, agentId: "router", workspaceId: "root" }, { paseo });
+  expect((await readPluginState()).sets[0].sessions!.find(item => item.id === defaultSession.selectedSessionId)!.agentId).toBe(defaultSession.orchestratorAgentId);
   expect(root.worker(parent.ticketId)?.agentId).toBe("router");
   expect(project.engine.decide(first.triggerId, { kind: "accept", title: "First", scope: "First", reason: { code: "explicitRouted" } }).ticketId).toBeTruthy();
   root.engine.note(parent.ticketId, "Replacement coordinator input"); root.passes.request(); await root.idle();
   expect(agent.send.mock.calls.some(call => String(call[0]).includes("Replacement coordinator input"))).toBe(true);
   await expect(hierarchy.delegate(parent.ticketId, "web", "Second", "second")).resolves.toMatchObject({ requestId: "second" });
+  expect(reused.agents.create).toHaveBeenCalledTimes(2);
   expect(() => project.submit("web", "Old requester", { parentTicketId: parent.ticketId, requesterAgentId: session.selectedSessionId! })).toThrow("委派");
   await expect(handlers.get("workspace_set.console.dispatch")({ setId: set.id, sessionId: session.selectedSessionId, projectId: "web", workspaceId: "web", text: "Orphan" }, { paseo })).rejects.toThrow("总任务");
 });

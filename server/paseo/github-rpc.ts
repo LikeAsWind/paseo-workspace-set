@@ -22,7 +22,7 @@ export function registerGithubRpc(server: PluginServerContext): void {
   });
   server.handle(saveGithubRpc, async ({ setId, workspaceId, config }, { paseo }) => {
     const { set, member } = await memberOf(setId, workspaceId);
-    if (config.enabled && !set.orchestratorAgentId) throw new Error("启用监听前请先用 /stack bind 绑定协调者");
+    if (config.enabled && !set.orchestratorAgentId) throw new Error("启用监听前请先在协同工作台创建协调会话");
     if (config.enabled && !config.allowed.length) throw new Error("请填写至少一个能发起工作的 GitHub 账号");
     const sameBinding = member.github?.repository.toLowerCase() === config.repository.toLowerCase() && member.github?.cli === config.cli;
     const candidate = GithubSettingsSchema.parse({ ...config, login: sameBinding ? member.github?.login : "", noreply: sameBinding ? member.github?.noreply : "" });

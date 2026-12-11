@@ -71,12 +71,16 @@ export default function contribute(client: PluginClientContext) {
     context: "agent",
     async onSubmit({ args, agent, workspace, rpc, openScreen, workspaceLayout }) {
       const sub = args.trim().toLowerCase();
+      if (!sub) {
+        openScreen?.({ screenId: "workspace-set-router" });
+        return;
+      }
       const state = await rpc(listStateRpc, {});
       const activeSet = state.sets.find(s => s.sessions?.some(session => (session.agentId || session.id) === agent?.id || Object.values(session.projects).includes(agent?.id || ""))) ?? state.sets.find((s) => s.id === state.activeSetId) ?? state.sets[0];
       const sessionId = activeSet?.sessions?.find(session => (session.agentId || session.id) === agent?.id || Object.values(session.projects).includes(agent?.id || ""))?.id || activeSet?.selectedSessionId;
 
-      if (!sub || sub === "bind") {
-        if (activeSet && agent) {
+      if (sub === "bind") {
+        if (activeSet && sessionId && agent) {
           await rpc(bindOrchestratorRpc, {
             setId: activeSet.id, sessionId,
             agentId: agent.id,

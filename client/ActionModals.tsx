@@ -64,7 +64,7 @@ export function DispatchModal({
     const trimmed = text.trim();
     if (!workspaceId || !trimmed) return;
     await action.run("dispatch", async () => {
-      const result = await dispatch({ setId: set.id, workspaceId, text: trimmed });
+      const result = await dispatch({ setId: set.id, sessionId: set.selectedSessionId, workspaceId, text: trimmed });
       action.toast.show(`任务已派发（工单 ${result.ticketId.slice(0, 8)}）`, { variant: "success" });
       onOpenChange(false);
       onDispatched?.({ ...result, workspaceId });
@@ -81,7 +81,7 @@ export function DispatchModal({
                 ui={ui}
                 icon="AlertTriangle"
                 title="尚未绑定协调者"
-                message="建议先绑定 Super-agent 协调者，以便任务评估与结果回传；直接派发仍会创建工单并入队。"
+                message="可从协调会话卡片设置主协调器。直接派发仍会创建工单并入队。"
               />
             ) : null}
 
@@ -166,18 +166,21 @@ export function BindOrchestratorModal({
   const paseo = usePaseo();
   const bindOrchestrator = useRpc(bindOrchestratorRpc);
   const action = useAction();
+  const session = set.sessions?.find(item => item.id === set.selectedSessionId);
+  const currentAgentId = session ? session.agentId || session.id : set.orchestratorAgentId;
+  const currentWorkspaceId = session?.workspaceId || set.orchestratorWorkspaceId;
   const [workspaceId, setWorkspaceId] = useState(
-    () => set.orchestratorWorkspaceId || set.members[0]?.workspaceId || hostWorkspaces[0]?.id || "",
+    () => currentWorkspaceId || set.members[0]?.workspaceId || hostWorkspaces[0]?.id || "",
   );
-  const [agentId, setAgentId] = useState(set.orchestratorAgentId ?? "");
+  const [agentId, setAgentId] = useState("");
   const [agents, setAgents] = useState<HostAgentItem[]>([]);
   const [loadingAgents, setLoadingAgents] = useState(false);
   const [submitted, setSubmitted] = useState(false);
 
   useEffect(() => {
     if (!open) return;
-    setWorkspaceId(set.orchestratorWorkspaceId || set.members[0]?.workspaceId || hostWorkspaces[0]?.id || "");
-    setAgentId(set.orchestratorAgentId ?? "");
+    setWorkspaceId(currentWorkspaceId || set.members[0]?.workspaceId || hostWorkspaces[0]?.id || "");
+    setAgentId("");
     setSubmitted(false);
 
     const api = paseo as unknown as AgentListApi;
@@ -189,7 +192,7 @@ export function BindOrchestratorModal({
         .catch(() => setAgents([]))
         .finally(() => setLoadingAgents(false));
     }
-  }, [open, paseo, set.id, set.orchestratorAgentId, set.orchestratorWorkspaceId, set.members, hostWorkspaces]);
+  }, [open, paseo, set.id, set.selectedSessionId, currentWorkspaceId, set.members, hostWorkspaces]);
 
   const workspaceOptions: HostWorkspaceOption[] =
     hostWorkspaces.length > 0
@@ -203,23 +206,22 @@ export function BindOrchestratorModal({
   const handleBind = async () => {
     setSubmitted(true);
     const trimmedAgent = agentId.trim();
-    if (!workspaceId || !trimmedAgent) return;
+    if (!set.selectedSessionId || !workspaceId || !trimmedAgent || trimmedAgent === currentAgentId) return;
     await action.run("bind", async () => {
-      await bindOrchestrator({ setId: set.id, workspaceId, agentId: trimmedAgent });
+      await bindOrchestrator({ setId: set.id, sessionId: set.selectedSessionId, workspaceId, agentId: trimmedAgent });
       await onBound();
-      action.toast.show("已绑定 Super-agent 协调者", { variant: "success" });
+      action.toast.show("已更换当前会话的主协调器", { variant: "success" });
       onOpenChange(false);
     });
   };
 
   return (
-    <Modal open={open} title="绑定 Super-agent 协调者" onOpenChange={onOpenChange}>
+    <Modal open={open} title={session ? `更换主协调器 · ${session.name}` : "更换主协调器"} onOpenChange={onOpenChange}>
       {open ? (
         <Modal.Content scrollable={false} contentContainerStyle={{ padding: 0, gap: 0 }}>
           <ScrollView style={{ flex: 1, minHeight: 0 }} contentContainerStyle={{ padding: 16, gap: 14 }}>
             <Text style={ui.hint}>
-              绑定后，该会话将作为集合的 Super-agent 协调者负责候选任务评估、路由与结果汇总。也可以在目标对话中直接发送{" "}
-              <Text style={ui.bodyStrong}>/stack bind</Text>。
+              所选对话将担任当前协调会话的主协调器，负责评估任务、委派项目和汇总结果。
             </Text>
 
             <View style={{ gap: 8 }}>
@@ -235,7 +237,7 @@ export function BindOrchestratorModal({
                     ui={ui}
                     label={ws.name || ws.id}
                     selected={workspaceId === ws.id}
-                    onPress={() => setWorkspaceId(ws.id)}
+                  onPress={() => { setWorkspaceId(ws.id); setAgentId(""); }}
                   />
                 ))}
               </View>
@@ -283,11 +285,11 @@ export function BindOrchestratorModal({
             <Button ui={ui} title="取消" onPress={() => onOpenChange(false)} disabled={action.busy !== null} />
             <Button
               ui={ui}
-              title="确认绑定"
+              title="确认更换"
               variant="primary"
               icon="Link"
               busy={action.busy === "bind"}
-              disabled={action.busy !== null}
+              disabled={action.busy !== null || !agentId.trim() || agentId.trim() === currentAgentId}
               onPress={handleBind}
             />
           </View>
@@ -318,12 +320,13 @@ export function SetPicker({
   const [open, setOpen] = useState(false);
   const [filter, setFilter] = useState("");
   const current = sets.find((s) => s.id === activeSetId) ?? sets[0];
-  const keyword = filter.trim().toLowerCase();
+  const showSearch = sets.length > 5;
+  const keyword = showSearch ? filter.trim().toLowerCase() : "";
   const filtered = keyword
     ? sets.filter(
         (s) =>
           s.name.toLowerCase().includes(keyword) ||
-          s.members.some((m) => m.alias.toLowerCase().includes(keyword) || m.cwd.toLowerCase().includes(keyword)),
+          (s.collectionMembers ?? s.members).some((m) => m.alias.toLowerCase().includes(keyword) || m.cwd.toLowerCase().includes(keyword)),
       )
     : sets;
 
@@ -335,7 +338,7 @@ export function SetPicker({
         ui={ui}
         role="button"
         disabled={disabled}
-        label={`切换协同工作台（当前：${current.name}）`}
+        label={`切换团队，当前为 ${current.name}`}
         onPress={() => {
           setFilter("");
           setOpen(true);
@@ -359,36 +362,37 @@ export function SetPicker({
           <Text numberOfLines={1} style={[ui.bodyStrong, { flexShrink: 1 }]}>
             {current.name}
           </Text>
-          <Pill ui={ui} tone="muted" label={`${current.members.length} 项目`} />
-          {sets.length > 1 ? <Text style={ui.hint}>共 {sets.length} 个</Text> : null}
+          <Pill ui={ui} tone="muted" label={`${(current.collectionMembers ?? current.members).length} 项目`} />
         </View>
         <Glyph name="ChevronDown" size={15} color={ui.c.foregroundMuted} />
       </Press>
 
-      <Modal open={open} onOpenChange={setOpen} title={`切换协同工作台（共 ${sets.length} 个）`}>
-        <Modal.Content scrollable={false} contentContainerStyle={{ padding: 0, gap: 0 }}>
-          <View style={{ padding: 14, gap: 10, borderBottomWidth: 1, borderBottomColor: ui.c.border }}>
+      <Modal open={open} onOpenChange={setOpen} title="切换团队">
+        <Modal.Content contentContainerStyle={{ padding: 16, gap: 12 }}>
+          {showSearch ? (
             <TextInput
-              accessibilityLabel="搜索协同工作台"
-              placeholder="输入工作台名称、项目别名或路径关键词筛选…"
+              accessibilityLabel="搜索团队"
+              placeholder="搜索团队或项目…"
               placeholderTextColor={ui.c.foregroundMuted}
               style={ui.input}
               value={filter}
               onChangeText={setFilter}
             />
-          </View>
-          <ScrollView style={{ maxHeight: 380, minHeight: 120 }} contentContainerStyle={{ padding: 14, gap: 8 }}>
+          ) : null}
+          <View style={{ gap: 6 }}>
             {filtered.length === 0 ? (
-              <Text style={ui.hint}>没有匹配「{filter.trim()}」的工作台。</Text>
+              <Text style={ui.hint}>没有匹配的团队。</Text>
             ) : (
               filtered.map((s) => {
                 const selected = s.id === activeSetId;
-                const memberNames = s.members.map((m) => m.alias).join(" · ");
+                const members = s.collectionMembers ?? s.members;
+                const memberNames = members.map((m) => m.alias).join(" · ");
                 return (
                   <Press
                     key={s.id}
                     ui={ui}
                     role="button"
+                    state={{ selected }}
                     label={`切换到 ${s.name}`}
                     onPress={() => {
                       setOpen(false);
@@ -400,25 +404,17 @@ export function SetPicker({
                         padding: 12,
                         gap: 6,
                         borderColor: selected ? ui.c.accent : ui.c.border,
-                        borderWidth: selected ? 1.5 : 1,
                       },
                     ]}
                   >
                     <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
                       <View style={{ flexDirection: "row", alignItems: "center", gap: 8, flex: 1, minWidth: 0 }}>
-                        <Text numberOfLines={1} style={ui.bodyStrong}>
+                        <Text numberOfLines={1} style={[ui.bodyStrong, { flexShrink: 1 }]}>
                           {s.name}
                         </Text>
                         {selected ? <Pill ui={ui} tone="neutral" label="当前" /> : null}
                       </View>
-                      <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-                        <Pill ui={ui} tone="neutral" label={`${s.members.length} 项目`} />
-                        <Pill
-                          ui={ui}
-                          tone={s.orchestratorAgentId ? "success" : "warning"}
-                          label={s.orchestratorAgentId ? "在线" : "未绑定"}
-                        />
-                      </View>
+                      <Text style={ui.hint}>{members.length} 个项目</Text>
                     </View>
                     <Text numberOfLines={1} style={ui.hint}>
                       {memberNames || "暂无项目"}
@@ -427,32 +423,21 @@ export function SetPicker({
                 );
               })
             )}
-          </ScrollView>
-          <View
-            style={{
-              flexDirection: "row",
-              justifyContent: onCreate ? "space-between" : "flex-end",
-              alignItems: "center",
-              gap: 8,
-              padding: 14,
-              borderTopWidth: 1,
-              borderTopColor: ui.c.border,
-            }}
-          >
-            {onCreate ? (
+          </View>
+          {onCreate ? (
+            <View style={{ alignItems: "flex-start" }}>
               <Button
                 ui={ui}
                 size="sm"
-                title="新建协同工作台"
+                title="新建团队"
                 icon="Plus"
                 onPress={() => {
                   setOpen(false);
                   onCreate();
                 }}
               />
-            ) : null}
-            <Button ui={ui} size="sm" title="关闭" variant="ghost" onPress={() => setOpen(false)} />
-          </View>
+            </View>
+          ) : null}
         </Modal.Content>
       </Modal>
     </>

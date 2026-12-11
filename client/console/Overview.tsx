@@ -21,7 +21,6 @@ interface OverviewProps {
   onOpenThread: (key: string, title: string) => void;
   onOpenTicket: (id: string, title: string) => void;
   onOpenRouter: () => void;
-  onBindOrchestrator?: () => void;
 }
 
 const PROBLEM_TONE = {
@@ -73,7 +72,6 @@ function ProblemRow({
   setId,
   onOpenThread,
   onOpenRouter,
-  onBindOrchestrator,
   onPause,
   onRequeue,
   onDismiss,
@@ -85,7 +83,6 @@ function ProblemRow({
   setId: string;
   onOpenThread: (key: string, title: string) => void;
   onOpenRouter: () => void;
-  onBindOrchestrator?: () => void;
   onPause: (input: { setId: string; paused: boolean }) => Promise<unknown>;
   onRequeue: (input: { setId: string; triggerId: string }) => Promise<unknown>;
   onDismiss: (input: { setId: string; decisionId: string }) => Promise<unknown>;
@@ -101,7 +98,7 @@ function ProblemRow({
     : problem.kind === "eval-overdue" ? `评估超时：${problem.thread.title}`
     : problem.kind === "eval-unavailable" ? `评估无法完成：${problem.thread.title}`
     : `回复发送失败（已尝试 ${problem.outgoing.attempts} 次）`;
-  const detail = problem.kind === "no-orchestrator" ? "绑定协调者后，任务才能被自动评估和派发。"
+  const detail = problem.kind === "no-orchestrator" ? "请在协调会话卡片中设置主协调器，恢复任务评估和派发。"
     : problem.kind === "no-allowed" ? "在 GitHub 监听配置里填写允许发起工作的账号，或绑定协调者作为派发来源。"
     : problem.kind === "source-error" ? problem.source.detail
     : problem.kind === "runtime-error" ? problem.detail
@@ -116,12 +113,7 @@ function ProblemRow({
       {detail ? <Text style={ui.hint}>{detail}</Text> : null}
       <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
         {problem.kind === "no-orchestrator" ? (
-          <>
-            {onBindOrchestrator ? (
-              <Button ui={ui} size="sm" title="立即绑定协调者" variant="primary" icon="Link" onPress={onBindOrchestrator} />
-            ) : null}
-            <Button ui={ui} size="sm" title="打开路由台" onPress={onOpenRouter} />
-          </>
+          <Button ui={ui} size="sm" title="打开路由台" onPress={onOpenRouter} />
         ) : null}
         {problem.kind === "executor-paused" ? (
           <Button
@@ -169,7 +161,7 @@ function ProblemRow({
   );
 }
 
-export function Overview({ ui, setId, onOpenThread, onOpenTicket, onOpenRouter, onBindOrchestrator }: OverviewProps) {
+export function Overview({ ui, setId, onOpenThread, onOpenTicket, onOpenRouter }: OverviewProps) {
   const overview = useRpc(consoleOverviewRpc);
   const pause = useRpc(consoleExecutorPauseRpc);
   const retryTrigger = useRpc(consoleTriggerRequeueRpc);
@@ -273,7 +265,6 @@ export function Overview({ ui, setId, onOpenThread, onOpenTicket, onOpenRouter, 
                 setId={setId}
                 onOpenThread={onOpenThread}
                 onOpenRouter={onOpenRouter}
-                onBindOrchestrator={onBindOrchestrator}
                 onPause={pause}
                 onRequeue={retryTrigger}
                 onDismiss={dismissDecision}

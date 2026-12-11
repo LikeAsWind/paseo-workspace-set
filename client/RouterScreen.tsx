@@ -138,6 +138,7 @@ export function RouterScreen({
   }, [loadData]);
 
   const activeSet = state.sets.find((s) => s.id === state.activeSetId) ?? state.sets[0];
+  const hasSession = Boolean(activeSet?.selectedSessionId && !activeSet.deletion);
   useEffect(() => {
     latestSeqRef.current = 0;
     setEvents([]);
@@ -164,7 +165,7 @@ export function RouterScreen({
 
   useEffect(() => {
     const trimmed = query.trim();
-    if (!trimmed || !activeSet) {
+    if (!trimmed || !activeSet || !hasSession) {
       setResults(null);
       return;
     }
@@ -175,7 +176,7 @@ export function RouterScreen({
         .catch(() => { if (current) setResults(null); });
     }, 280);
     return () => { current = false; clearTimeout(timer); };
-  }, [query, activeSet?.id, searchRpc, scope]);
+  }, [query, activeSet?.id, hasSession, searchRpc, scope]);
 
   const openEditor = (current: boolean) => {
     setEditingCurrent(current);
@@ -309,21 +310,12 @@ export function RouterScreen({
               </View>
               <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
                 <Button ui={ui} size="sm" title="刷新状态" icon="RefreshCw" busy={action.busy === "refresh"} disabled={action.busy !== null} onPress={() => action.run("refresh", loadData)} />
-                <Button ui={ui} size="sm" title="新建集合" icon="Plus" onPress={() => openEditor(false)} />
+                <Button ui={ui} size="sm" title="新建团队" icon="Plus" onPress={() => openEditor(false)} />
                 {activeSet ? (
                   <>
-                    <Button ui={ui} size="sm" title="编辑集合" icon="Pencil" disabled={!!activeSet.deletion} onPress={() => openEditor(true)} />
-                    <Button ui={ui} size="sm" title={activeSet.deletion ? "重试删除" : "删除集合"} icon="Trash2" variant="danger" onPress={() => setDeleteOpen(true)} />
-                    {!activeSet.deletion ? <>
-                    {activeSet.selectedSessionId && !scope.projectId ? (
-                    <Button
-                      ui={ui}
-                      size="sm"
-                      title={activeSet.orchestratorAgentId ? "更换协调者" : "绑定协调者"}
-                      icon="Link"
-                      onPress={() => setBindOpen(true)}
-                    />
-                    ) : null}
+                    <Button ui={ui} size="sm" title="编辑团队" icon="Pencil" disabled={!!activeSet.deletion} onPress={() => openEditor(true)} />
+                    <Button ui={ui} size="sm" title={activeSet.deletion ? "重试删除" : "删除团队"} icon="Trash2" variant="danger" onPress={() => setDeleteOpen(true)} />
+                    {hasSession ? <>
                     <Button
                       ui={ui}
                       size="sm"
@@ -344,7 +336,7 @@ export function RouterScreen({
                       ui={ui}
                       size="sm"
                       title="派发任务"
-                      disabled={!!scope.projectId || !activeSet.selectedSessionId}
+                      disabled={!!scope.projectId}
                       variant="primary"
                       icon="Send"
                       onPress={() => {
@@ -390,7 +382,7 @@ export function RouterScreen({
                       })
                     }
                   />
-                  <View style={{ flexDirection: "row", alignItems: "center", gap: 6, minWidth: ui.compact ? undefined : 270 }}>
+                  {hasSession ? <View style={{ flexDirection: "row", alignItems: "center", gap: 6, minWidth: ui.compact ? undefined : 270 }}>
                     <TextInput
                       accessibilityLabel="全局搜索"
                       placeholder="搜索工单、会话、消息或 #12…"
@@ -402,10 +394,20 @@ export function RouterScreen({
                     {query ? (
                       <Button ui={ui} size="sm" title="清除" variant="ghost" onPress={() => { setQuery(""); setResults(null); }} />
                     ) : null}
-                  </View>
+                  </View> : null}
                 </View>
 
-                <SessionPicker ui={ui} set={activeSet} scope={scope} onSelect={next => { ++loadVersion.current; setLoaded(false); setStack([]); setQuery(""); setScope(next); }} onCreated={next => { ++loadVersion.current; setLoaded(false); setStack([]); setScope({ sessionId: next.selectedSessionId }); }} onUpdated={loadData} />
+                <SessionPicker
+                  key={activeSet.id}
+                  ui={ui}
+                  set={activeSet}
+                  scope={scope}
+                  onSelect={next => { ++loadVersion.current; setLoaded(false); setStack([]); setQuery(""); setScope(next); }}
+                  onCreated={next => { ++loadVersion.current; setLoaded(false); setStack([]); setQuery(""); setResults(null); setNav("routing"); setTopoMode("live"); setScope({ sessionId: next.selectedSessionId }); }}
+                  onUpdated={loadData}
+                  onReplaceCoordinator={() => setBindOpen(true)}
+                />
+                {hasSession ? <>
                 {/* Search Results Drawer */}
                 {searchRows.length > 0 ? (
                   <View style={[ui.card, { padding: 14, gap: 12 }]}>
@@ -715,13 +717,13 @@ export function RouterScreen({
                     onOpenThread={openThread}
                     onOpenTicket={openTicket}
                     onOpenRouter={() => setNav("routing")}
-                    onBindOrchestrator={() => activeSet.selectedSessionId ? setBindOpen(true) : setNav("routing")}
                   />
                 ) : null}
                 {nav === "tickets" ? <Tickets ui={ui} setId={activeSet.id} onOpenTicket={openTicket} /> : null}
                 {nav === "threads" ? <Threads ui={ui} setId={activeSet.id} onOpenThread={openThread} /> : null}
                 {nav === "decisions" ? <Decisions ui={ui} setId={activeSet.id} onOpenThread={openThread} /> : null}
                 {nav === "sources" ? <Sources key={activeSet.id + activeSet.selectedSessionId + scope.projectId} ui={ui} setId={activeSet.id} activeSet={activeSet} onSetUpdated={loadData} /> : null}
+                </> : null}
               </>
             ) : (
               <Notice
@@ -730,7 +732,7 @@ export function RouterScreen({
                 title="尚未创建协同工作台"
                 message="新建一个集合，把参与调度的多个工作区交由一个 Super-agent 统一调度。"
               >
-                <Button ui={ui} title="新建集合" variant="primary" icon="Plus" onPress={() => openEditor(false)} />
+                <Button ui={ui} title="新建团队" variant="primary" icon="Plus" onPress={() => openEditor(false)} />
               </Notice>
             )}
           </>
@@ -759,7 +761,7 @@ export function RouterScreen({
             action.toast.show("集合已删除，项目和历史数据已保留", { variant: "success" });
           }} />
           <DispatchModal
-            open={dispatchOpen}
+            open={hasSession && dispatchOpen}
             ui={ui}
             set={activeSet}
             initialWorkspaceId={dispatchTargetId}
@@ -770,7 +772,7 @@ export function RouterScreen({
             }}
           />
           <BindOrchestratorModal
-            open={bindOpen}
+            open={hasSession && bindOpen}
             ui={ui}
             set={activeSet}
             hostWorkspaces={hostWorkspaces}
