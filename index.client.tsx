@@ -11,10 +11,15 @@ import {
 } from "./shared/rpc";
 
 function WorkspaceSetSidebarItem({ currentScreen, openScreen }: PluginSidebarItemProps) {
+  const active =
+    currentScreen?.screenId === "workspace-set-router" ||
+    currentScreen?.screenId === "workspace-set-console";
   return (
     <SidebarRow
+      id="workspace-set"
       icon="Layers"
-      active={currentScreen?.screenId === "workspace-set-router"}
+      label="协同工作台"
+      active={active}
       onPress={() => openScreen({ screenId: "workspace-set-router" })}
     />
   );
@@ -23,19 +28,26 @@ function WorkspaceSetSidebarItem({ currentScreen, openScreen }: PluginSidebarIte
 export default function contribute(client: PluginClientContext) {
   client.addScreen({
     id: "workspace-set-router",
-    title: "工作区集合",
+    title: "协同工作台",
     Component: RouterScreen,
+  });
+
+  // Alias route so any deep link to console lands in the unified shell on the overview tab.
+  client.addScreen({
+    id: "workspace-set-console",
+    title: "协同工作台",
+    Component: (props) => <RouterScreen {...props} initialNav="overview" />,
   });
 
   client.addSidebarHeaderItem({
     id: "workspace-set-router",
-    title: "工作区集合",
+    title: "协同工作台",
     Component: WorkspaceSetSidebarItem,
   });
 
   client.addWorkspacePanel({
     id: "workspace-set",
-    title: "工作区集合",
+    title: "协同工作台",
     icon: "Layers",
     context: "workspace",
     locations: ["workspace", "explorer"],
@@ -44,7 +56,7 @@ export default function contribute(client: PluginClientContext) {
 
   client.addCommandCenterItem({
     id: "open-workspace-set",
-    title: "Open Workspace Set Router",
+    title: "打开协同工作台",
     icon: "Layers",
     context: "workspace",
     onSelect({ workspaceLayout }) {
@@ -54,18 +66,19 @@ export default function contribute(client: PluginClientContext) {
 
   client.addSlashCommand({
     name: "stack",
-    description: "管理 Workspace Set（bind / sync / status / pause）",
+    description: "管理协同工作台（bind / sync / status / pause）",
     argumentHint: "[bind|sync|status|pause]",
     context: "agent",
     async onSubmit({ args, agent, workspace, rpc, openScreen, workspaceLayout }) {
       const sub = args.trim().toLowerCase();
       const state = await rpc(listStateRpc, {});
-      const activeSet = state.sets.find((s) => s.id === state.activeSetId) ?? state.sets[0];
+      const activeSet = state.sets.find(s => s.sessions?.some(session => (session.agentId || session.id) === agent?.id || Object.values(session.projects).includes(agent?.id || ""))) ?? state.sets.find((s) => s.id === state.activeSetId) ?? state.sets[0];
+      const sessionId = activeSet?.sessions?.find(session => (session.agentId || session.id) === agent?.id || Object.values(session.projects).includes(agent?.id || ""))?.id || activeSet?.selectedSessionId;
 
       if (!sub || sub === "bind") {
         if (activeSet && agent) {
           await rpc(bindOrchestratorRpc, {
-            setId: activeSet.id,
+            setId: activeSet.id, sessionId,
             agentId: agent.id,
             workspaceId: workspace.id,
           });
@@ -80,13 +93,13 @@ export default function contribute(client: PluginClientContext) {
       }
 
       if (sub === "sync") {
-        await rpc(syncSetContractsRpc, { setId: activeSet.id });
+        await rpc(syncSetContractsRpc, { setId: activeSet.id, sessionId });
         workspaceLayout.open({ panelId: "workspace-set" });
         return;
       }
 
       if (sub === "pause") {
-        await rpc(pauseSetWorkersRpc, { setId: activeSet.id });
+        await rpc(pauseSetWorkersRpc, { setId: activeSet.id, sessionId });
         workspaceLayout.open({ panelId: "workspace-set" });
         return;
       }
