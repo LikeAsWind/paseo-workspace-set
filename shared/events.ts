@@ -61,3 +61,63 @@ export const RuntimeEventsResponseSchema = z.object({
   hasMore: z.boolean(),
 });
 export type RuntimeEventsResponse = z.infer<typeof RuntimeEventsResponseSchema>;
+
+export const BlackboardPostTypeEnum = z.enum([
+  "question",
+  "answer",
+  "issue",
+  "update",
+  "finding",
+  "decision",
+  "blocker",
+]);
+export type BlackboardPostType = z.infer<typeof BlackboardPostTypeEnum>;
+
+export const BlackboardAuthorRoleEnum = z.enum(["hub", "project", "worker", "human"]);
+export type BlackboardAuthorRole = z.infer<typeof BlackboardAuthorRoleEnum>;
+
+export const BlackboardPostSchema = z.object({
+  id: z.string().min(1),
+  setId: z.string().min(1),
+  sessionId: z.string().min(1),
+  seq: z.number().int().positive(),
+  author: z.string().min(1),
+  authorRole: BlackboardAuthorRoleEnum.default("worker"),
+  workspaceId: z.string().optional(),
+  type: BlackboardPostTypeEnum.default("update"),
+  title: z.string().optional(),
+  body: z.string().min(1),
+  mentions: z.array(z.string()).default([]),
+  readBy: z.array(z.string()).default([]),
+  replyTo: z.number().int().positive().nullable().optional(),
+  createdAt: z.string(),
+});
+export type BlackboardPost = z.infer<typeof BlackboardPostSchema>;
+
+export const BlackboardListQuerySchema = z.object({
+  setId: z.string().min(1),
+  sessionId: z.string().optional(),
+  fromSeq: z.number().int().positive().optional(),
+  toSeq: z.number().int().positive().optional(),
+  workspaceId: z.string().optional(),
+  limit: z.number().int().min(1).max(100).default(50),
+});
+
+export const BlackboardListResponseSchema = z.object({
+  items: z.array(BlackboardPostSchema),
+  total: z.number().int().nonnegative(),
+});
+export type BlackboardListResponse = z.infer<typeof BlackboardListResponseSchema>;
+
+export const BlackboardPostInputSchema = z.object({
+  setId: z.string().min(1),
+  sessionId: z.string().optional(),
+  author: z.string().min(1).default("Developer"),
+  authorRole: BlackboardAuthorRoleEnum.default("human"),
+  workspaceId: z.string().optional(),
+  type: BlackboardPostTypeEnum.default("update"),
+  title: z.string().optional(),
+  body: z.string().min(1),
+  mentions: z.array(z.string()).default([]),
+  replyTo: z.number().int().positive().nullable().optional(),
+});

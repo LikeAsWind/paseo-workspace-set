@@ -13,7 +13,14 @@ import {
   ConsoleTicketRowSchema,
 } from "./console";
 import { GithubInputSchema, GithubSettingsSchema } from "./github";
-import { RuntimeEventsQuerySchema, RuntimeEventsResponseSchema } from "./events";
+import {
+  BlackboardListQuerySchema,
+  BlackboardListResponseSchema,
+  BlackboardPostInputSchema,
+  BlackboardPostSchema,
+  RuntimeEventsQuerySchema,
+  RuntimeEventsResponseSchema,
+} from "./events";
 import { PluginStateSchema, RoleEnum, WorkspaceSetSchema } from "./schema";
 
 export const listStateRpc = defineRpc({
@@ -226,3 +233,15 @@ export const setListenerSessionRpc = defineRpc({ name: "workspace_set.session.li
 
 export const deleteSetInfoRpc = defineRpc({ name: "workspace_set.set.delete.info", input: z.object({ setId: z.string().min(1) }), output: z.object({ sessions: z.number().int(), openTickets: z.number().int(), canArchiveCoordinator: z.boolean() }) });
 export const deleteSetRpc = defineRpc({ name: "workspace_set.set.delete", input: z.object({ setId: z.string().min(1), archiveCoordinator: z.boolean().default(false) }), output: PluginStateSchema });
+
+export const blackboardListRpc = defineRpc({
+  name: "workspace_set.blackboard.list",
+  input: BlackboardListQuerySchema,
+  output: BlackboardListResponseSchema,
+});
+
+export const blackboardPostRpc = defineRpc({
+  name: "workspace_set.blackboard.post",
+  input: BlackboardPostInputSchema,
+  output: BlackboardPostSchema,
+});

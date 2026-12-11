@@ -4,6 +4,7 @@ import { DATA_DIR, closeConfiguration, getSetById, readPluginState, mutatePlugin
 import { key, latestReport } from "../superagent/core/index.ts";
 import { WorkerSlots } from "../superagent/executor/messages.ts";
 import { PaseoRuntime } from "./runtime";
+import { BlackboardStore } from "./blackboard";
 import { RuntimeEventBus } from "./event-bus";
 import { SessionHierarchy } from "./hierarchy";
 import { CollectionSources } from "./collection-sources";
@@ -13,7 +14,7 @@ import type { WorkspaceSet, CoordinationSession } from "../../shared/schema";
 import type { SettingsOrigin } from "../superagent/policy.ts";
 
 type Paseo = PluginHandlerContext["paseo"];
-type Group = { runtimes: Map<string, PaseoRuntime>; intake: CollectionSources; slots: Map<string, WorkerSlots>; events: RuntimeEventBus };
+type Group = { runtimes: Map<string, PaseoRuntime>; intake: CollectionSources; slots: Map<string, WorkerSlots>; events: RuntimeEventBus; blackboard: BlackboardStore };
 const groups = new Map<string, Group>();
 const pendingProjects = new Map<string, Promise<PaseoRuntime>>();
 const scopeKey = (sessionId?: string, projectId?: string) => (sessionId || "unbound") + "/" + (projectId || "root");
@@ -25,7 +26,8 @@ function bootstrap(paseo: Paseo, set: WorkspaceSet, origin?: SettingsOrigin, sta
   if (!group) {
     const runtimes = new Map<string, PaseoRuntime>();
     const events = new RuntimeEventBus(set.id, join(directory, "events.sqlite"));
-    group = { runtimes, slots: new Map(), events, intake: new CollectionSources({ set, directory, runtimes: () => [...runtimes.values()],
+    const blackboard = new BlackboardStore(join(directory, "blackboard.sqlite"));
+    group = { runtimes, slots: new Map(), events, blackboard, intake: new CollectionSources({ set, directory, runtimes: () => [...runtimes.values()],
       resolve: (sessionId, projectId) => runtimeFor(paseo, set.id, undefined, sessionId, projectId) }) };
     groups.set(set.id, group);
   }
@@ -199,7 +201,8 @@ export async function deleteCollection(paseo: Paseo, setId: string, archiveCoord
     const closeErrors = closed.flatMap(result => result.status === "rejected" ? [result.reason] : []);
     try { await group.intake.close(); } catch (error) { closeErrors.push(error); }
     try { group.events.close(); } catch (error) { closeErrors.push(error); }
-    finally { groups.delete(setId); }
+    try { group.blackboard.close(); } catch (error) { closeErrors.push(error); }
+    groups.delete(setId);
     if (closeErrors.length) throw new AggregateError(closeErrors, "运行资源尚未完全关闭，请重试删除");
     return mutatePluginState(state => {
       const removed = state.sets.find(item => item.id === setId)!;
@@ -217,7 +220,10 @@ export async function deleteCollection(paseo: Paseo, setId: string, archiveCoord
 export async function closeRuntimes(): Promise<void> {
   await Promise.all([...groups.values()].flatMap(group => [...group.runtimes.values()].map(runtime => runtime.close())));
   await Promise.all([...groups.values()].map(group => group.intake.close()));
-  for (const group of groups.values()) group.events.close();
+  for (const group of groups.values()) {
+    group.events.close();
+    group.blackboard.close();
+  }
   groups.clear(); pendingProjects.clear(); closeConfiguration();
 }
 
@@ -225,4 +231,10 @@ export async function eventBusFor(paseo: Paseo, setId: string): Promise<RuntimeE
   const set = await getSetById(setId);
   if (!set) throw new Error("工作区集合不存在或正在删除");
   return bootstrap(paseo, set).events;
+}
+
+export async function blackboardFor(paseo: Paseo, setId: string): Promise<BlackboardStore> {
+  const set = await getSetById(setId);
+  if (!set) throw new Error("团队不存在或正在删除");
+  return bootstrap(paseo, set).blackboard;
 }

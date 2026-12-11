@@ -8,6 +8,8 @@ import {
   consoleDecisionDismissRpc,
   consoleDispatchRpc,
   consoleExecutorPauseRpc,
+  blackboardListRpc,
+  blackboardPostRpc,
   consoleEventsRpc,
   consoleOverviewRpc,
   consoleDecisionsRpc,
@@ -24,7 +26,7 @@ import {
 } from "../../shared/rpc";
 import { getSetById, mutatePluginState } from "../store";
 import { sessionView } from "../../shared/sessions";
-import { eventBusFor, runtimeFor, scopedRuntimes } from "./manager";
+import { blackboardFor, eventBusFor, runtimeFor, scopedRuntimes } from "./manager";
 import type { ViewHost } from "./console-views";
 import {
   decisionList,
@@ -146,5 +148,44 @@ export function registerConsoleRpc(server: PluginServerContext): void {
   server.handle(consoleDispatchRpc, async ({ sessionId, projectId, setId, workspaceId, text }, { paseo }) => {
     const { runtime } = await hostFor(paseo, setId, sessionId, projectId);
     return runtime.dispatch(workspaceId, text);
+  });
+  registerBlackboardRpcs(server);
+}
+
+export function registerBlackboardRpcs(server: PluginServerContext) {
+  server.handle(blackboardListRpc, async ({ setId, sessionId, fromSeq, toSeq, workspaceId, limit }, { paseo }) => {
+    const store = await blackboardFor(paseo, setId);
+    const sid = sessionId || "default";
+    return store.list({ setId, sessionId: sid, fromSeq, toSeq, workspaceId, limit });
+  });
+
+  server.handle(blackboardPostRpc, async (input, { paseo }) => {
+    const store = await blackboardFor(paseo, input.setId);
+    const sid = input.sessionId || "default";
+    const post = store.post({
+      setId: input.setId,
+      sessionId: sid,
+      author: input.author,
+      authorRole: input.authorRole,
+      workspaceId: input.workspaceId,
+      type: input.type,
+      title: input.title,
+      body: input.body,
+      mentions: input.mentions,
+      replyTo: input.replyTo,
+    });
+    const bus = await eventBusFor(paseo, input.setId);
+    bus.emit({
+      eventType: "blackboard.posted",
+      sessionId: sid,
+      projectId: input.workspaceId,
+      source: input.workspaceId || "hub",
+      target: "blackboard",
+      flowKind: "data",
+      status: post.type === "blocker" || post.type === "issue" ? "warning" : "ok",
+      summary: `团队黑板 · ${post.author} 发了帖子 #${post.seq}${post.title ? `：${post.title}` : ""}`,
+      payload: { seq: post.seq, type: post.type, mentions: post.mentions },
+    });
+    return post;
   });
 }

@@ -152,6 +152,7 @@ export class PaseoRuntime {
   get sessionId(): string | undefined { return this.options.sessionId || this.options.set.selectedSessionId || this.options.set.orchestratorAgentId || undefined; }
   get projectId(): string | undefined { return this.options.projectId; }
   get isControl(): boolean { return !!this.options.control; }
+  get paseo(): Paseo { return this.options.paseo; }
   get coordinatorAgentId(): string | null { return this.options.set.orchestratorAgentId; }
   get events(): RuntimeEventBus | undefined { return this.options.eventBus; }
   activeWorkerIds(): string[] { return this.isControl ? [] : [...this.busy]; }

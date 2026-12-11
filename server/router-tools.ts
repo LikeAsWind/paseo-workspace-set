@@ -2,7 +2,7 @@
 import { defineAgentTool, type AgentToolDefinition } from "@getpaseo/plugin/server";
 import { z } from "zod";
 import type { PaseoRuntime } from "./paseo/runtime";
-import { runtimeFor } from "./paseo/manager";
+import { blackboardFor, eventBusFor, runtimeFor } from "./paseo/manager";
 import type { SessionHierarchy } from "./paseo/hierarchy";
 import { mutatePluginState } from "./store";
 import { replyTool } from "./superagent/tools/reply.ts";
@@ -164,5 +164,116 @@ export function createOrchestratorTools(setId: string, runtime: PaseoRuntime, hi
     name: "collection_finish", description: "所有项目委派验证完成后结束总任务；未完成时拒绝结束。", schema: z.object({ parent_ticket_id: z.string(), summary: z.string().min(1) }),
     execute: async args => (await hierarchy!()).finish(args.parent_ticket_id, args.summary),
   }));
+  tools.push(
+    tool({
+      name: "blackboard_post",
+      description: "在团队黑板发布只追加的阶段成果、接口约定、问题或阻塞说明（返回递增编号 #seq），同时向 @mentions 成员非抢占式同步。",
+      schema: z.object({
+        type: z.enum(["question", "answer", "issue", "update", "finding", "decision", "blocker"]).default("update"),
+        title: z.string().optional(),
+        body: z.string().min(1),
+        workspaceId: z.string().optional(),
+        mentions: z.array(z.string()).default([]),
+        replyTo: z.number().int().positive().nullable().optional(),
+      }),
+      execute: async (args) => {
+        const store = await blackboardFor(runtime.paseo, setId);
+        const sid = runtime.sessionId || "default";
+        const author = runtime.projectId || (runtime.isControl ? "team-coordinator" : "coordinator");
+        const post = store.post({
+          setId,
+          sessionId: sid,
+          author,
+          authorRole: runtime.projectId ? "project" : "hub",
+          workspaceId: args.workspaceId || runtime.projectId,
+          type: args.type,
+          title: args.title,
+          body: args.body,
+          mentions: args.mentions,
+          replyTo: args.replyTo,
+        });
+        const bus = await eventBusFor(runtime.paseo, setId);
+        bus.emit({
+          eventType: "blackboard.posted",
+          sessionId: sid,
+          projectId: post.workspaceId,
+          source: post.workspaceId || "hub",
+          target: "blackboard",
+          flowKind: "data",
+          status: post.type === "blocker" || post.type === "issue" ? "warning" : "ok",
+          summary: `团队黑板 · ${author} 发了帖子 #${post.seq}${post.title ? `：${post.title}` : ""}`,
+          payload: { seq: post.seq, type: post.type, mentions: post.mentions },
+        });
+        const unread = store.unreadFor(setId, sid, author);
+        return {
+          posted: post,
+          unreadMentions: unread.map((u) => ({ seq: u.seq, author: u.author, type: u.type, title: u.title })),
+        };
+      },
+    }),
+    tool({
+      name: "blackboard_list",
+      description: "读取团队黑板最近帖子目录（仅返回 #seq、类型、作者、标题及未读计数，节省上下文）。",
+      schema: z.object({
+        limit: z.number().int().min(1).max(50).default(20),
+        workspaceId: z.string().optional(),
+      }),
+      execute: async (args) => {
+        const store = await blackboardFor(runtime.paseo, setId);
+        const sid = runtime.sessionId || "default";
+        const reader = runtime.projectId || "team-coordinator";
+        const res = store.list({ setId, sessionId: sid, workspaceId: args.workspaceId, limit: args.limit });
+        const unread = store.unreadFor(setId, sid, reader);
+        return {
+          total: res.total,
+          unreadCount: unread.length,
+          items: res.items.map((p) => ({
+            seq: p.seq,
+            type: p.type,
+            author: p.author,
+            workspaceId: p.workspaceId,
+            title: p.title,
+            preview: p.body.slice(0, 120),
+            mentions: p.mentions,
+            readCount: p.readBy.length,
+          })),
+        };
+      },
+    }),
+    tool({
+      name: "blackboard_read",
+      description: "按编号区间读取团队黑板完整正文并标记已读，触发数据流可观测记录。",
+      schema: z.object({
+        fromSeq: z.number().int().positive().optional(),
+        toSeq: z.number().int().positive().optional(),
+        workspaceId: z.string().optional(),
+      }),
+      execute: async (args) => {
+        const store = await blackboardFor(runtime.paseo, setId);
+        const sid = runtime.sessionId || "default";
+        const reader = runtime.projectId || "team-coordinator";
+        const res = store.list({ setId, sessionId: sid, fromSeq: args.fromSeq, toSeq: args.toSeq, workspaceId: args.workspaceId, limit: 40 });
+        store.markRead(setId, sid, res.items.map((p) => p.seq), reader);
+        if (res.items.length > 0) {
+          const first = res.items[0]!.seq;
+          const last = res.items[res.items.length - 1]!.seq;
+          const rangeLabel = first === last ? `#${first}` : `#${first}–#${last}`;
+          const bus = await eventBusFor(runtime.paseo, setId);
+          bus.emit({
+            eventType: "blackboard.read",
+            sessionId: sid,
+            projectId: runtime.projectId,
+            source: "blackboard",
+            target: runtime.projectId || "hub",
+            flowKind: "data",
+            status: "ok",
+            summary: `团队黑板 · ${reader} 读取了 ${rangeLabel}`,
+            payload: { fromSeq: first, toSeq: last, count: res.items.length },
+          });
+        }
+        return res;
+      },
+    }),
+  );
   return tools.map(tool => wrap(setId, tool, runtime));
 }
