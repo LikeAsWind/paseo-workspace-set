@@ -59,7 +59,7 @@ it("requires a coordination session before binding an existing conversation", as
 });
 
 it("creates independent sessions in one visible native workspace", async () => {
-  const { save, create, input, workspaces, reused, readPluginState, paseo } = await boot();
+  const { save, create, input, workspaces, reused, readPluginState, paseo, handlers } = await boot();
   const set = await save(input);
   const first = await create(set.id, "First"), second = await create(set.id, "Second");
   expect(workspaces.create).toHaveBeenCalledOnce();
@@ -72,6 +72,9 @@ it("creates independent sessions in one visible native workspace", async () => {
   const b = await runtimeFor(paseo, set.id, undefined, second.selectedSessionId);
   a.pause(true);
   expect(b.paused()).toBe(false);
+  const settings = (sessionId?: string) => handlers.get("workspace_set.console.settings")({ setId: set.id, sessionId }, { paseo });
+  expect(await settings(first.selectedSessionId)).toMatchObject({ paused: true });
+  expect(await settings(second.selectedSessionId)).toMatchObject({ paused: false });
   expect(a.store).not.toBe(b.store);
   a.store.set("test:owner", "first");
   const { closeRuntimes } = await import("../server/paseo/manager");

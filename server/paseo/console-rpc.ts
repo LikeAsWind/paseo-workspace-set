@@ -14,6 +14,7 @@ import {
   consoleOverviewRpc,
   consoleDecisionsRpc,
   consoleSearchRpc,
+  consoleSettingsRpc,
   consoleSourcesRpc,
   consoleThreadRpc,
   consoleThreadsRpc,
@@ -130,6 +131,8 @@ export function registerConsoleRpc(server: PluginServerContext): void {
     const host = await hostFor(paseo, setId, sessionId, projectId);
     return { items: sourcesStatus(host), settings: settingsSummary(host) };
   });
+  server.handle(consoleSettingsRpc, async ({ sessionId, projectId, setId }, { paseo }) =>
+    settingsSummary(await hostFor(paseo, setId, sessionId, projectId)));
 
   server.handle(consoleTicketRetryRpc, async ({ sessionId, projectId, setId, ticketId }, { paseo }) => {
     const host = await ticketHost(paseo, setId, sessionId, projectId, ticketId);

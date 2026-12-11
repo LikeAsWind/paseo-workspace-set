@@ -522,7 +522,7 @@ export function sourcesStatus(host: ViewHost): ConsoleSourceStatus[] {
   return rows;
 }
 
-/** Current settings and revision for the sources tab's editor. */
+/** Current settings and revision for the configuration editor. */
 export function settingsSummary(host: ViewHost): ConsoleSettings {
   const settings: Settings = host.store.settings();
   return { revision: host.store.settingsHistory(1)[0]?.revision ?? 0, paused: settings.paused, evalMode: settings.eval.mode, evalTimeoutSeconds: settings.eval.timeoutSeconds,

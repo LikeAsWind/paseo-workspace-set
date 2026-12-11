@@ -214,6 +214,11 @@ export const consoleSourcesRpc = defineRpc({
   input: setIdInput,
   output: z.object({ items: z.array(ConsoleSourceStatusSchema), settings: ConsoleSettingsSchema }),
 });
+export const consoleSettingsRpc = defineRpc({
+  name: "workspace_set.console.settings",
+  input: setIdInput,
+  output: ConsoleSettingsSchema,
+});
 
 // Console actions mirroring the upstream EngineForPeople surface.
 export const consoleTicketRetryRpc = defineRpc({ name: "workspace_set.console.ticket.retry", input: setIdInput.extend({ ticketId: z.string() }), output: z.object({ ok: z.boolean() }) });
