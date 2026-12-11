@@ -5,7 +5,8 @@ import { Text, View } from "react-native";
 import { GithubInputSchema, GithubSettingsSchema } from "../shared/github";
 import { checkGithubRpc, discoverGithubRpc, saveGithubRpc } from "../shared/rpc";
 import type { WorkspaceMember } from "../shared/schema";
-import { Button, Pill, Switch, useAction, type Ui } from "./ui";
+import { ContextHelp } from "./ContextHelp";
+import { Button, Pill, SectionHeader, Switch, useAction, type Ui } from "./ui";
 
 export function GithubRepositoryForm({
   setId,
@@ -44,7 +45,10 @@ export function GithubRepositoryForm({
   return (
     <View style={{ gap: 14 }}>
       <View style={[ui.inset, { padding: 14, gap: 12 }]}>
-        <Text accessibilityRole="header" style={ui.bodyStrong}>仓库与连接</Text>
+        <SectionHeader ui={ui} title="仓库与连接" right={
+          <ContextHelp ui={ui} title="仓库与连接说明"
+            body={"从 origin 发现会读取工作区的 Git 远程地址并填入仓库。监听使用 GitHub CLI 已登录的账号，轮询间隔决定多久检查一次新事件。\n\n检查连接会验证仓库、账号及权限。点击保存后，配置才会应用到这个仓库。"} />
+        } />
         <View style={{ gap: 6 }}>
           <Text style={ui.label}>GitHub 仓库（owner/repo）</Text>
           <View style={{ flexDirection: ui.compact ? "column" : "row", gap: 8 }}>
@@ -101,11 +105,13 @@ export function GithubRepositoryForm({
             />
           </View>
         </View>
-        <Text style={ui.hint}>监听使用 GitHub CLI 当前登录的账号。</Text>
       </View>
 
       <View style={[ui.inset, { padding: 14, gap: 12 }]}>
-        <Text accessibilityRole="header" style={ui.bodyStrong}>接收范围</Text>
+        <SectionHeader ui={ui} title="接收范围" right={
+          <ContextHelp ui={ui} title="接收范围说明"
+            body={"启用监听后，允许名单中的账号可以通过 @ 监听账号明确发起任务。\n\nIssue、PR、评论和 CI 开关用来接收相应的未 @ 事件。接收到事件后，是否接单由当前策略决定。"} />
+        } />
         <Switch
           ui={ui}
           value={draft.enabled}
@@ -123,7 +129,7 @@ export function GithubRepositoryForm({
             placeholderTextColor={ui.c.foregroundMuted}
             onChangeText={setAllowed}
           />
-          <Text style={ui.hint}>用空格或逗号分隔。默认接收名单账号明确 @ 监听账号的请求。</Text>
+          <Text style={ui.hint}>用空格或逗号分隔。</Text>
         </View>
         <View style={{ flexDirection: ui.compact ? "column" : "row", flexWrap: "wrap", gap: 8, paddingTop: 4 }}>
           {fields.map(([field, label]) => (
@@ -138,7 +144,6 @@ export function GithubRepositoryForm({
             </View>
           ))}
         </View>
-        <Text style={ui.hint}>这些开关接收没有 @ 的事件，接单由当前策略决定。</Text>
       </View>
 
       {checked ? <Pill ui={ui} tone="success" icon="Check" label={checked} /> : null}

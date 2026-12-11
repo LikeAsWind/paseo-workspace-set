@@ -7,6 +7,7 @@ import {
   consoleExecutorPauseRpc, consolePolicyHistoryRpc, consolePromptsPreviewRpc, consolePromptsRpc,
   consolePromptsSaveRpc, consoleSettingsRpc, consoleSettingsSaveRpc,
 } from "../../shared/rpc";
+import { ContextHelp } from "../ContextHelp";
 import { SessionScopeContext, useSessionRpc as useRpc } from "../SessionScope";
 import { Button, Notice, Pill, Press, SectionHeader, Switch, errorMessage, useAction, type Ui } from "../ui";
 import { FilterChips } from "./widgets";
@@ -22,7 +23,10 @@ type SettingsProps = { ui: Ui; setId: string };
 export function SettingsPage({ ui, setId, onSetUpdated }: SettingsProps & { onSetUpdated(): Promise<void> }) {
   const [tab, setTab] = useState<SettingsTab>("execution");
   return <View style={{ gap: 16 }}>
-    <SectionHeader ui={ui} title="会话设置" />
+    <SectionHeader ui={ui} title="会话设置" right={
+      <ContextHelp ui={ui} title="会话设置说明"
+        body={"设置跟随上方的协调会话和查看范围。执行器与策略负责接单和调度，团队提示词约定协作方式，变更历史可以回查设置的前后值。\n\n表单修改通过保存生效。重新加载会放弃当前草稿。"} />
+    } />
     <View accessibilityRole="tablist" accessibilityLabel="设置分类" style={{ flexDirection: "row", flexWrap: "wrap", gap: 4, borderBottomWidth: 1, borderBottomColor: ui.c.border }}>
       {SETTINGS_TABS.map(([id, title]) => <Press key={id} ui={ui} role="tab" state={{ selected: tab === id }}
         onPress={() => setTab(id)} style={[ui.tab, { borderBottomColor: tab === id ? ui.c.accent : "transparent" }]}>
@@ -99,6 +103,8 @@ function SettingsEditor({ ui, setId, onSaved }: SettingsProps & { onSaved(): Pro
               }
             }
           })} />
+        <ContextHelp ui={ui} title="执行器说明"
+          body={"并发上限决定同一会话最多有多少个工单 Worker 同时执行。多项目共享上限，由主协调器设置。\n\n暂停会暂缓启动排队中的 Worker，恢复后继续调度。"} />
       </>} />
       <View style={{ gap: 6, maxWidth: 280 }}>
         <Text style={ui.label}>最大并发 Worker</Text>
@@ -108,7 +114,10 @@ function SettingsEditor({ ui, setId, onSaved }: SettingsProps & { onSaved(): Pro
       </View>
     </View>
     <View style={[ui.card, { padding: 16, gap: 14 }]}>
-      <SectionHeader ui={ui} title="接单策略" />
+      <SectionHeader ui={ui} title="接单策略" right={
+        <ContextHelp ui={ui} title="接单策略说明"
+          body={"接单模式控制主动评估。关闭时停用主动评估，观察会记录评估结果，自动可按规则接单。明确授权的请求仍按原流程处理。\n\n评估超时限制单次判断等待的时间，工单执行时长另算。"} />
+      } />
       <View style={{ flexDirection: ui.compact ? "column" : "row", gap: 16 }}>
         <View style={{ flex: 1, gap: 8 }}>
           <Text style={ui.label}>接单模式</Text>
@@ -125,7 +134,10 @@ function SettingsEditor({ ui, setId, onSaved }: SettingsProps & { onSaved(): Pro
       </View>
     </View>
     <View style={[ui.card, { padding: 16, gap: 10 }]}>
-      <SectionHeader ui={ui} title="主动规则" count={draft.rules.length} />
+      <SectionHeader ui={ui} title="主动规则" count={draft.rules.length} right={
+        <ContextHelp ui={ui} title="主动规则说明"
+          body={"主动规则描述哪些未明确指派的事件值得跟进。开启的规则会参与评估，观察模式可以用来核对判断结果。\n\n可以展开查看或编辑规则指令，修改会在保存配置后生效。"} />
+      } />
       {draft.rules.length ? draft.rules.map(rule => <View key={rule.id} style={[ui.inset, { padding: 12, gap: 10 }]}>
         <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 10 }}>
           <Switch ui={ui} value={rule.enabled} label={rule.name} accessibilityLabel={`启用 ${rule.name}`}
@@ -187,15 +199,16 @@ function PromptsEditor({ ui, setId }: SettingsProps) {
   const sectionTitle = PROMPT_SECTIONS.find(([key]) => key === section)![1];
 
   return <View style={[ui.card, { padding: 16, gap: 14 }]}>
-    <SectionHeader ui={ui} title="团队提示词" right={
+    <SectionHeader ui={ui} title="团队提示词" right={<>
       <Button ui={ui} size="sm" title="重新加载" icon="RefreshCw" busy={action.busy === "reload"} disabled={!!action.busy}
         onPress={() => action.run("reload", load)} />
-    } />
+      <ContextHelp ui={ui} title="团队提示词说明"
+        body={"沟通规范规定如何汇报和交接。工单范围约束可处理的工作。交付要求约定验收和 PR 标准。\n\n预览使用当前草稿，可以分别查看协调器和 Worker 收到的插件指令。保存后会重载关联会话。"} />
+    </>} />
     <FilterChips ui={ui} label="提示词段落" options={PROMPT_SECTIONS} value={section} onChange={setSection} />
     <TextInput accessibilityLabel={sectionTitle} multiline editable={!action.busy}
       style={[ui.input, { minHeight: 220, textAlignVertical: "top" }]} value={sections[section]}
       onChangeText={text => setSections({ ...sections, [section]: text })} />
-    <Text style={ui.hint}>保存后会重载关联的协调器和 Worker。</Text>
     {error ? <Notice ui={ui} icon="CircleAlert" message={error} danger /> : null}
     <View style={{ flexDirection: "row", flexWrap: "wrap", justifyContent: "space-between", alignItems: "center", gap: 10 }}>
       <Button ui={ui} title="恢复默认草稿" icon="RotateCcw" variant="ghost" disabled={!!action.busy} onPress={() => setSections(saved.defaults)} />
@@ -244,10 +257,11 @@ function PolicyHistory({ ui, setId }: SettingsProps) {
 
   const start = page * HISTORY_PAGE_SIZE;
   return <View style={{ gap: 10 }}>
-    <SectionHeader ui={ui} title="策略变更历史" right={
+    <SectionHeader ui={ui} title="策略变更历史" right={<>
       <Button ui={ui} size="sm" title="刷新历史" icon="RefreshCw" busy={action.busy === "refresh"} onPress={() => action.run("refresh", load)} />
-    } />
-    <Text style={ui.hint}>保留最近 50 次变更，来源标明变更入口。</Text>
+      <ContextHelp ui={ui} title="策略变更历史说明"
+        body={"查看最近 50 次设置变更的时间、版本和来源。展开明细可对比接单模式、并发上限、暂停状态等设置的前后值。\n\n来源记录变更经由面板、同步或内部配置写入。"} />
+    </>} />
     {error ? <Notice ui={ui} icon="CircleAlert" message={error} danger /> : null}
     {history?.length ? <>
       {history.slice(start, start + HISTORY_PAGE_SIZE).map(item => <View key={item.revision} style={[ui.card, { padding: 14, gap: 8 }]}>

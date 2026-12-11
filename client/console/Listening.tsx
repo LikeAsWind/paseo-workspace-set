@@ -3,6 +3,7 @@ import { Text, View } from "react-native";
 import type { ConsoleSourceStatus } from "../../shared/console";
 import { consolePolicySyncRpc, consoleSourceLabelsRpc, consoleSourcesRpc } from "../../shared/rpc";
 import type { WorkspaceMember, WorkspaceSet } from "../../shared/schema";
+import { ContextHelp } from "../ContextHelp";
 import { GithubRepositoryForm } from "../GithubRepositoryForm";
 import { useSessionRpc as useRpc } from "../SessionScope";
 import { Button, Glyph, Notice, Pill, SectionHeader, StatTile, errorMessage, useAction, type Ui } from "../ui";
@@ -43,10 +44,12 @@ export function Listening({ ui, set, onSetUpdated }: { ui: Ui; set: WorkspaceSet
 
   return (
     <View style={{ gap: 20 }}>
-      <SectionHeader ui={ui} title="事件监听" right={
+      <SectionHeader ui={ui} title="事件监听" right={<>
         <Button ui={ui} size="sm" title="刷新状态" icon="RefreshCw" busy={action.busy === "refresh"}
           onPress={() => action.run("refresh", load)} />
-      } />
+        <ContextHelp ui={ui} title="事件监听说明"
+          body={"查看当前范围内各仓库的监听状态、接收和过滤数量。事件接收后，还要经过接单策略才可能生成工单。\n\n刷新状态会重新读取状态和统计。"} />
+      </>} />
       {error ? <Notice ui={ui} icon="CircleAlert" message={error} danger /> : null}
       {items ? <>
         <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 10 }}>
@@ -63,7 +66,10 @@ export function Listening({ ui, set, onSetUpdated }: { ui: Ui; set: WorkspaceSet
           )) : <Notice ui={ui} icon="GitBranch" message="当前查看范围内暂无项目仓库。" />}
         </View>
         {internal.length ? <View style={{ gap: 10 }}>
-          <SectionHeader ui={ui} title="内部来源" />
+          <SectionHeader ui={ui} title="内部来源" right={
+            <ContextHelp ui={ui} title="内部来源说明"
+              body="工作区派发记录从协同工作台或协调器发起的内部任务，独立于 GitHub 仓库监听。" />
+          } />
           {internal.map(source => <SourceCard key={source.id} ui={ui} setId={setId} source={source} />)}
         </View> : null}
       </> : !error ? <Notice ui={ui} icon="spinner" message="正在读取监听状态…" /> : null}
@@ -149,6 +155,8 @@ function SourceActions({ ui, setId, sourceId }: { ui: Ui; setId: string; sourceI
       <Button ui={ui} size="sm" title="同步已保存策略" icon="RefreshCw" disabled={!!action.busy} busy={action.busy === "sync"} onPress={() => action.run("sync", async () => {
         const page = await sync({ setId, sourceId }); setResult(`已同步 ${page.allowed.length} 个允许账号 · ${new Date(page.syncedAt).toLocaleString()}`);
       })} />
+      <ContextHelp ui={ui} title="监听操作说明"
+        body={"刷新仓库标签会读取当前仓库的 Issue 标签。\n\n同步已保存策略会把此仓库已保存的允许账号名单重新应用到当前策略。"} />
     </View>
     {labels ? <Text selectable style={ui.hint}>仓库标签：{labels.join("、") || "无"}</Text> : null}
     {result ? <Text style={ui.hint}>{result}</Text> : null}
