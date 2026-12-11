@@ -1,7 +1,7 @@
 import { afterEach, beforeAll, expect, it, vi } from "vitest";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, mkdirSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, sep } from "node:path";
 
 // Compile the server graph before timing individual assertions; importing registers no resources.
 beforeAll(async () => { await import("../index.server"); }, 60000);
@@ -48,6 +48,41 @@ it("saves collection configuration without creating a coordinator", async () => 
   expect(set.sessions).toEqual([]);
   expect(set.orchestratorAgentId).toBeNull();
   expect(workspaces.create).not.toHaveBeenCalled();
+});
+
+it("browses and binds project directories before any workspace or conversation exists", async () => {
+  const { save, create, input, paseo, handlers, workspaces } = await boot();
+  const project = join(directory, "orders");
+  mkdirSync(project);
+  const browse = handlers.get("workspace_set.project.directory");
+  expect(await browse({ path: directory, browse: true }, { paseo })).toMatchObject({
+    directories: expect.arrayContaining([{ name: "orders", path: join(realpathSync.native(directory), "orders") }]),
+  });
+  const member = { alias: "orders", cwd: project, role: "worker" };
+  await expect(save({ ...input, members: [member, { ...member, cwd: project + sep + "." }] })).rejects.toThrow("已经添加");
+  await expect(save({ ...input, members: [{ ...member, cwd: join(directory, "missing") }] })).rejects.toThrow("目录");
+  const set = await save({ ...input, members: [member] });
+  expect(set.members).toMatchObject([{ workspaceId: expect.stringMatching(/^project-/), cwd: realpathSync.native(project), intentRule: "orders" }]);
+  expect(set.sessions).toEqual([]);
+  expect(workspaces.create).not.toHaveBeenCalled();
+  const { selectedSessionId, sessions } = await create(set.id);
+  expect(sessions.find((session: { id: string }) => session.id === selectedSessionId)).toMatchObject({
+    workspaceIds: [set.members[0].workspaceId], projects: {}, mode: "single",
+  });
+});
+
+it("keeps an existing project's dispatch identity when saving by directory", async () => {
+  const { save, input, readPluginState } = await boot();
+  const set = await save({ ...input, members: [{ ...input.members[0], intentRule: "处理前端任务" }] });
+  const api = join(directory, "api");
+  mkdirSync(api);
+  const updated = await save({ ...input, id: set.id, members: [
+    { cwd: directory, alias: "Renamed", role: "worker" }, { cwd: api, alias: "api", role: "worker", intentRule: " " },
+  ] });
+  expect(updated.members).toMatchObject([
+    { workspaceId: "web", alias: "Renamed", intentRule: "处理前端任务" }, { alias: "api", intentRule: "api" },
+  ]);
+  expect((await readPluginState()).sets[0].members[0].workspaceId).toBe("web");
 });
 
 it("requires a coordination session before binding an existing conversation", async () => {

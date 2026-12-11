@@ -4,6 +4,7 @@ import {useCallback, useEffect, useRef, useState} from "react";
 import {Platform, Text, View} from "react-native";
 import type {ConsoleSearch} from "../shared/console";
 import type {BlackboardPost, RuntimeEventEnvelope} from "../shared/events";
+import {projectPathKey} from "../shared/project-path";
 import {
   blackboardListRpc,
   blackboardPostRpc,
@@ -296,7 +297,10 @@ export function RouterScreen({
   }
 
   const boundIds = new Set(activeSet?.members.map((m) => m.workspaceId) ?? []);
-  const isolatedWorkspaces = hostWorkspaces.filter((w) => !boundIds.has(w.id));
+  const boundPaths = new Set(activeSet?.members.map((m) => projectPathKey(m.cwd)) ?? []);
+  const isolatedWorkspaces = hostWorkspaces.filter((w) =>
+    !boundIds.has(w.id) && (!w.directory || !boundPaths.has(projectPathKey(w.directory))),
+  );
   const wired = activeSet?.members.filter((m) => m.wireEnabled).length ?? 0;
   const pendingAttentions = activeSet?.attentions.filter((a) => a.status === "pending") ?? [];
 
@@ -304,8 +308,11 @@ export function RouterScreen({
     const focusHost = Boolean(navigation?.supportsFocusHost);
     if (member.workerAgentId) {
       navigation?.openAgent?.({ agentId: member.workerAgentId, focusHost });
-    } else {
-      navigation?.openWorkspace?.({ workspaceId: member.workspaceId, focusHost });
+    } else if (navigation?.openWorkspace) {
+      void action.run("open-project", async () => {
+        const workspace = await paseo.workspaces.open(member.cwd);
+        navigation.openWorkspace({ workspaceId: workspace.id, focusHost });
+      });
     }
   };
 
@@ -783,7 +790,7 @@ export function RouterScreen({
                         ui={ui}
                         title="未纳入工作区"
                         count={isolatedWorkspaces.length}
-                        subtitle="未勾选加入当前协同，不参与自动派发"
+                        subtitle="目录未加入当前团队"
                       />
                       {isolatedWorkspaces.length === 0 ? (
                         <Text style={ui.hint}>当前所有工作区均已纳入调度范围。</Text>
@@ -832,7 +839,6 @@ export function RouterScreen({
         open={editorOpen}
         initialSet={editingCurrent && activeSet ? { ...activeSet, members: activeSet.collectionMembers || activeSet.members } : undefined}
         ui={ui}
-        hostWorkspaces={hostWorkspaces}
         onOpenChange={setEditorOpen}
         onSave={async (payload) => {
           const { warning, ...saved } = await saveSet(payload);

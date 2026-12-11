@@ -9,6 +9,11 @@ import {
   deleteSetRpc,
   listStateRpc,
   pauseSetWorkersRpc,
+  projectDirectoryRpc,
+  cloneProjectDirectory,
+  createProjectDirectoryRpc,
+  searchProjectRepositoriesRpc,
+  suggestProjectDirectoriesRpc,
   resolveAttentionRpc,
   saveSetRpc,
   setActiveSetRpc,
@@ -21,8 +26,9 @@ import {
 import { currentState, eventBusFor, runtimeFor, closeRuntimes, scopedRuntimes, collectionDeleteInfo, deleteCollection } from "./server/paseo/manager";
 import { registerGithubRpc } from "./server/paseo/github-rpc";
 import { registerConsoleRpc } from "./server/paseo/console-rpc";
-import { ROLE_DEFAULT_RULES } from "./shared/schema";
 import { createCoordinator } from "./server/paseo/coordinator";
+import { bindProjectPaths, readProjectDirectory, suggestProjectDirectories } from "./server/paseo/project-paths";
+import { prepareProjectDirectory, searchProjectRepositories } from "./server/paseo/project-import";
 import { selectedSession, sessionsOf, sessionView } from "./shared/sessions";
 
 async function attachCoordinator(paseo: PluginHandlerContext["paseo"], setId: string, agentId: string, workspaceId: string, sessionId?: string): Promise<void> {
@@ -52,11 +58,19 @@ export default function contribute(server: PluginServerContext) {
   server.handle(deleteSetRpc, ({ setId, archiveCoordinator }, { paseo }) => serializeCoordinator(() => deleteCollection(paseo, setId, archiveCoordinator)));
 
   server.handle(listStateRpc, async (input, { paseo }) => currentState(paseo, input));
+  server.handle(projectDirectoryRpc, ({ path, browse }) => readProjectDirectory(path, browse));
+  server.handle(suggestProjectDirectoriesRpc, ({ query }) => suggestProjectDirectories(query));
+  server.handle(searchProjectRepositoriesRpc, ({ query }) => searchProjectRepositories(query));
+  server.handle(createProjectDirectoryRpc, input => prepareProjectDirectory({ mode: "create", ...input }));
+  server.handle(cloneProjectDirectory, async (input, { push, signal }) => {
+    await push(await prepareProjectDirectory({ mode: "clone", ...input }, signal));
+  });
 
-  server.handle(saveSetRpc, async ({ id, name, orchestratorWorkspaceId: requestedWorkspaceId, orchestratorAgentId, backgroundWorkers, maxConcurrentWorkers, members }, { paseo }) => serializeCoordinator(async () => {
+  server.handle(saveSetRpc, async ({ id, name, orchestratorWorkspaceId: requestedWorkspaceId, orchestratorAgentId, backgroundWorkers, maxConcurrentWorkers, members: inputMembers }, { paseo }) => serializeCoordinator(async () => {
     const previous = id ? (await readPluginState()).sets.find(set => set.id === id) : undefined;
     if (id && !previous) throw new Error("集合不存在");
     if (previous?.deletion) throw new Error("集合正在删除，请重试删除");
+    const members = await bindProjectPaths(inputMembers, previous?.members);
     let coordinator = orchestratorAgentId?.trim() || previous?.orchestratorAgentId || null;
     let orchestratorWorkspaceId = requestedWorkspaceId || previous?.orchestratorWorkspaceId;
     const setId = previous?.id ?? `set-${randomUUID()}`;
@@ -82,7 +96,7 @@ export default function contribute(server: PluginServerContext) {
                 cwd: m.cwd,
                 branch: m.branch,
                 role: m.role,
-                intentRule: m.intentRule || ROLE_DEFAULT_RULES[m.role],
+                intentRule: m.intentRule?.trim() || m.alias,
                 workerRule: m.workerRule ?? "",
                 wireEnabled: true,
                 manuallyStopped: false,
@@ -110,7 +124,7 @@ export default function contribute(server: PluginServerContext) {
           cwd: m.cwd,
           branch: m.branch,
           role: m.role,
-          intentRule: m.intentRule || ROLE_DEFAULT_RULES[m.role],
+          intentRule: m.intentRule?.trim() || m.alias,
           workerRule: m.workerRule ?? "",
           wireEnabled: true,
           manuallyStopped: false,

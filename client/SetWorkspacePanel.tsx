@@ -1,4 +1,4 @@
-import { useRpc, type PluginWorkspacePanelProps } from "@getpaseo/plugin/client";
+import { usePaseo, useRpc, type PluginWorkspacePanelProps } from "@getpaseo/plugin/client";
 import { ScrollView, TextInput } from "@getpaseo/plugin/client/ui";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Platform, Text, View } from "react-native";
@@ -25,6 +25,7 @@ import {
  * Full topology, session management, contracts, and GitHub settings live in RouterScreen.
  */
 export function SetWorkspacePanel({ theme, layout, navigation, openScreen }: PluginWorkspacePanelProps) {
+  const paseo = usePaseo();
   const listState = useRpc(listStateRpc);
   const toggleWire = useRpc(toggleWireRpc);
   const resolveAttention = useRpc(resolveAttentionRpc);
@@ -200,10 +201,16 @@ export function SetWorkspacePanel({ theme, layout, navigation, openScreen }: Plu
                       ui={ui}
                       role="button"
                       label={`打开 ${m.alias}`}
-                      onPress={() => (m.workerAgentId ? navigation?.openAgent?.({ agentId: m.workerAgentId, focusHost }) : navigation?.openWorkspace?.({ workspaceId: m.workspaceId, focusHost }))}
+                      onPress={() => {
+                        if (m.workerAgentId) navigation?.openAgent?.({ agentId: m.workerAgentId, focusHost });
+                        else if (navigation?.openWorkspace) void action.run("open-project", async () => {
+                          const workspace = await paseo.workspaces.open(m.cwd);
+                          navigation.openWorkspace({ workspaceId: workspace.id, focusHost });
+                        });
+                      }}
                       style={{ flexDirection: "row", alignItems: "center", gap: 4, minHeight: 30 }}
                     >
-                      <Text style={[ui.button.label, { color: ui.c.accent }]}>打开对话</Text>
+                      <Text style={[ui.button.label, { color: ui.c.accent }]}>{m.workerAgentId ? "打开对话" : "打开目录"}</Text>
                       <Glyph name="ArrowUpRight" size={14} color={ui.c.accent} />
                     </Press>
                     <Button

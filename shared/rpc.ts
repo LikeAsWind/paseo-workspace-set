@@ -1,4 +1,4 @@
-import { defineRpc } from "@getpaseo/plugin";
+import { defineRpc, defineSubscription } from "@getpaseo/plugin";
 import { z } from "zod";
 import { SettingsSaveSchema, HistoryEntrySchema, TeamSectionsSchema, PromptStateSchema, PromptPreviewSchema, RepositoryLabelSchema } from "./management";
 import {
@@ -40,7 +40,7 @@ export const saveSetRpc = defineRpc({
     maxConcurrentWorkers: z.number().int().min(1).max(16).optional(),
     members: z.array(
       z.object({
-        workspaceId: z.string().min(1),
+        workspaceId: z.string().min(1).optional(),
         alias: z.string().min(1),
         cwd: z.string().min(1),
         branch: z.string().optional(),
@@ -52,6 +52,45 @@ export const saveSetRpc = defineRpc({
   }).refine(value => !value.orchestratorAgentId || !!value.orchestratorWorkspaceId || !!value.id,
     { path: ["orchestratorWorkspaceId"], message: "手动绑定时必须指定协调者工作区" }),
   output: WorkspaceSetSchema.extend({ warning: z.string().optional() }),
+});
+
+export const projectDirectoryRpc = defineRpc({
+  name: "workspace_set.project.directory",
+  input: z.object({ path: z.string().trim().min(1).optional(), browse: z.boolean().default(false) }),
+  output: z.object({
+    path: z.string(),
+    name: z.string(),
+    parent: z.string().nullable(),
+    directories: z.array(z.object({ name: z.string(), path: z.string() })),
+    roots: z.array(z.string()),
+  }),
+});
+
+const projectDirectoryChoice = z.object({ path: z.string(), name: z.string(), parent: z.string().nullable() });
+const projectLocation = z.string().trim().min(1);
+
+export const suggestProjectDirectoriesRpc = defineRpc({
+  name: "workspace_set.project.directory.search",
+  input: z.object({ query: z.string().trim().min(1) }),
+  output: z.array(projectDirectoryChoice.pick({ name: true, path: true })),
+});
+
+export const searchProjectRepositoriesRpc = defineRpc({
+  name: "workspace_set.project.repository.search",
+  input: z.object({ query: z.string().trim().max(256) }),
+  output: z.array(z.object({ name: z.string(), path: z.string(), detail: z.string() })),
+});
+
+export const createProjectDirectoryRpc = defineRpc({
+  name: "workspace_set.project.directory.create",
+  input: z.object({ location: projectLocation, name: z.string().trim().min(1) }),
+  output: projectDirectoryChoice,
+});
+
+export const cloneProjectDirectory = defineSubscription({
+  name: "workspace_set.project.directory.clone",
+  input: z.object({ location: projectLocation, repository: z.string().trim().min(1) }),
+  event: projectDirectoryChoice,
 });
 
 export const consoleSettingsSaveRpc = defineRpc({ name: "workspace_set.console.settings.save", input: SettingsSaveSchema, output: ConsoleSettingsSchema });

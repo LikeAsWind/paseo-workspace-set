@@ -119,12 +119,3 @@ export const PluginStateSchema = z.object({
   sets: z.array(WorkspaceSetSchema).default([]),
 });
 export type PluginState = z.infer<typeof PluginStateSchema>;
-
-export const ROLE_DEFAULT_RULES: Record<WorkspaceRole, string> = {
-  worker: DEFAULT_WORKER_RULE,
-  frontend: DEFAULT_WORKER_RULE,
-  backend: DEFAULT_WORKER_RULE,
-  mobile: DEFAULT_WORKER_RULE,
-  agent: DEFAULT_WORKER_RULE,
-  shared: DEFAULT_WORKER_RULE,
-};
