@@ -1,0 +1,150 @@
+/** Console RPC registration: reads go through the store projections, actions through the Engine (EngineForPeople). */
+import type { PluginHandlerContext, PluginServerContext } from "@getpaseo/plugin/server";
+import { consoleSettingsSaveRpc, consolePolicyHistoryRpc, consolePromptsRpc, consolePromptsSaveRpc, consolePromptsPreviewRpc, consoleSourceLabelsRpc, consolePolicySyncRpc } from "../../shared/rpc";
+import { SettingsSaveSchema } from "../../shared/management";
+import { agentInstructions } from "./agent-prompt";
+import { settingsHistory, settingsRevision, teamPrompts, saveTeamPrompts } from "./management";
+import {
+  consoleDecisionDismissRpc,
+  consoleDispatchRpc,
+  consoleExecutorPauseRpc,
+  consoleEventsRpc,
+  consoleOverviewRpc,
+  consoleDecisionsRpc,
+  consoleSearchRpc,
+  consoleSourcesRpc,
+  consoleThreadRpc,
+  consoleThreadsRpc,
+  consoleTicketsRpc,
+  consoleTicketRpc,
+  consoleTicketRetryRpc,
+  consoleTicketStopRpc,
+  consoleThreadUnsubscribeRpc,
+  consoleTriggerRequeueRpc,
+} from "../../shared/rpc";
+import { getSetById, mutatePluginState } from "../store";
+import { sessionView } from "../../shared/sessions";
+import { eventBusFor, runtimeFor, scopedRuntimes } from "./manager";
+import type { ViewHost } from "./console-views";
+import {
+  decisionList,
+  overviewView,
+  search,
+  settingsSummary,
+  sourcesStatus,
+  threadDetail,
+  threadList,
+  ticketDetail,
+  ticketList,
+} from "./console-views";
+
+type Paseo = PluginHandlerContext["paseo"];
+async function hostFor(paseo: Paseo, setId: string, sessionId?: string, projectId?: string): Promise<ViewHost> {
+  const set = await getSetById(setId);
+  if (!set) throw new Error("集合不存在");
+  const runtime = await runtimeFor(paseo, setId, undefined, sessionId, projectId);
+  return { store: runtime.store, runtime, set: sessionView(set, sessionId, projectId) };
+}
+
+export function registerConsoleRpc(server: PluginServerContext): void {
+  server.handle(consoleSettingsSaveRpc, async (input, { paseo }) => {
+    const value = SettingsSaveSchema.parse(input);
+    const host = await hostFor(paseo, value.setId, value.sessionId, value.projectId);
+    if (value.projectId && value.maxWorkers !== host.store.settings().executor.maxWorkers) throw new Error("并发上限由主协调器管理，请在主协调器视图修改");
+    await mutatePluginState(state => {
+      const set = state.sets.find(set => set.id === value.setId)!;
+      const old = host.store.settings();
+      host.runtime.saveManagement({ ...old, eval: { ...old.eval, mode: value.evalMode, timeoutSeconds: value.evalTimeoutSeconds },
+        policy: { ...old.policy, rules: value.rules }, executor: { ...old.executor, maxWorkers: value.maxWorkers } }, value.revision);
+      if (!value.sessionId) set.maxConcurrentWorkers = value.maxWorkers;
+    });
+    host.runtime.update(sessionView((await getSetById(value.setId))!, value.sessionId, value.projectId));
+    return settingsSummary(host);
+  });
+  server.handle(consolePolicyHistoryRpc, async ({ sessionId, projectId, setId }, { paseo }) => ({ items: settingsHistory((await hostFor(paseo, setId, sessionId, projectId)).store) }));
+  server.handle(consolePromptsRpc, async ({ sessionId, projectId, setId }, { paseo }) => teamPrompts((await hostFor(paseo, setId, sessionId, projectId)).store));
+  server.handle(consolePromptsPreviewRpc, async ({ sessionId, projectId, setId, sections }, { paseo }) => {
+    const host = await hostFor(paseo, setId, sessionId, projectId);
+    return { orchestrator: agentInstructions(host.runtime, host.set, "orchestrator", undefined, sections),
+      worker: agentInstructions(host.runtime, host.set, "worker", undefined, sections) };
+  });
+  server.handle(consolePromptsSaveRpc, async ({ sessionId, projectId, setId, revision, sections }, { paseo }) => {
+    const host = await hostFor(paseo, setId, sessionId, projectId);
+    const result = saveTeamPrompts(host.store, revision, sections);
+    if (result.revision !== revision) {
+      const ids = new Set([host.set.orchestratorAgentId, ...host.store.tickets.open().map(ticket => host.runtime.worker(ticket.id)?.agentId)].filter((id): id is string => !!id));
+      const results = await Promise.allSettled([...ids].map(id => paseo.agents.ref(id).reload()));
+      if (results.some(result => result.status === "rejected")) throw new Error("提示词已保存，但部分智能体重载失败；请手动重载这些智能体");
+    }
+    return result;
+  });
+  server.handle(consoleSourceLabelsRpc, async ({ sessionId, projectId, setId, sourceId }, { paseo }) => {
+    const { runtime } = await hostFor(paseo, setId, sessionId, projectId);
+    return { labels: await runtime.github.refreshLabels(sourceId) };
+  });
+  server.handle(consolePolicySyncRpc, async ({ sessionId, projectId, setId, sourceId }, { paseo }) => {
+    const { runtime } = await hostFor(paseo, setId, sessionId, projectId);
+    const source = runtime.github.get(sourceId);
+    if (!source) throw new Error("GitHub 来源未启用");
+    const set = (await getSetById(setId))!;
+    const member = set.members.find(member => member.workspaceId === source.member.workspaceId)!;
+    const old = runtime.store.settings();
+    const allowed = member.github!.allowed;
+    runtime.saveManagement({ ...old, policy: { ...old.policy, sources: { ...old.policy.sources,
+      [sourceId]: { ...old.policy.sources[sourceId], allowed: allowed.map(id => ({ id })), admission: old.policy.sources[sourceId]?.admission ?? {} } } } }, settingsRevision(runtime.store), "sync");
+    const syncedAt = new Date().toISOString();
+    runtime.store.set(`paseo:policy-sync:${sourceId}`, { syncedAt, allowed });
+    return { allowed, syncedAt };
+  });
+  server.handle(consoleEventsRpc, async (input, { paseo }) => (await eventBusFor(paseo, input.setId)).query(input));
+  server.handle(consoleOverviewRpc, async ({ sessionId, projectId, setId }, { paseo }) => overviewView(await hostFor(paseo, setId, sessionId, projectId)));
+  server.handle(consoleSearchRpc, async ({ sessionId, projectId, setId, q }, { paseo }) => search(await hostFor(paseo, setId, sessionId, projectId), q));
+  server.handle(consoleThreadsRpc, async ({ sessionId, projectId, setId, filter, offset, limit }, { paseo }) =>
+    threadList(await hostFor(paseo, setId, sessionId, projectId), filter, offset, limit));
+  server.handle(consoleThreadRpc, async ({ sessionId, projectId, setId, key, limit, before }, { paseo }) =>
+    ({ thread: threadDetail(await hostFor(paseo, setId, sessionId, projectId), key, before, limit) ?? null }));
+  server.handle(consoleTicketsRpc, async ({ sessionId, projectId, setId, state, offset, limit }, { paseo }) =>
+    ticketList(await hostFor(paseo, setId, sessionId, projectId), state, offset, limit));
+  server.handle(consoleTicketRpc, async ({ sessionId, projectId, setId, id }, { paseo }) =>
+    ({ ticket: ticketDetail(await hostFor(paseo, setId, sessionId, projectId), id) ?? null }));
+  server.handle(consoleDecisionsRpc, async ({ sessionId, projectId, setId, kinds, window24h, offset, limit }, { paseo }) =>
+    decisionList(await hostFor(paseo, setId, sessionId, projectId), kinds, offset, limit, window24h ? new Date(Date.now() - 86_400_000).toISOString() : ""));
+  server.handle(consoleSourcesRpc, async ({ sessionId, projectId, setId }, { paseo }) => {
+    const host = await hostFor(paseo, setId, sessionId, projectId);
+    return { items: sourcesStatus(host), settings: settingsSummary(host) };
+  });
+
+  server.handle(consoleTicketRetryRpc, async ({ sessionId, projectId, setId, ticketId }, { paseo }) => {
+    const { runtime } = await hostFor(paseo, setId, sessionId, projectId);
+    runtime.engine.retryTicket(ticketId);
+    runtime.passes.request();
+    return { ok: true };
+  });
+  server.handle(consoleTicketStopRpc, async ({ sessionId, projectId, setId, ticketId }, { paseo }) => {
+    const { runtime } = await hostFor(paseo, setId, sessionId, projectId);
+    runtime.stop(ticketId);
+    return { ok: true };
+  });
+  server.handle(consoleTriggerRequeueRpc, async ({ sessionId, projectId, setId, triggerId }, { paseo }) => {
+    const { runtime } = await hostFor(paseo, setId, sessionId, projectId);
+    return { queued: runtime.engine.reevaluate(triggerId) };
+  });
+  server.handle(consoleDecisionDismissRpc, async ({ sessionId, projectId, setId, decisionId }, { paseo }) => {
+    const { runtime } = await hostFor(paseo, setId, sessionId, projectId);
+    runtime.engine.dismiss(decisionId);
+    return { ok: true };
+  });
+  server.handle(consoleThreadUnsubscribeRpc, async ({ sessionId, projectId, setId, key }, { paseo }) => {
+    const { runtime } = await hostFor(paseo, setId, sessionId, projectId);
+    return { removed: runtime.engine.unsubscribe(key) };
+  });
+  server.handle(consoleExecutorPauseRpc, async ({ sessionId, projectId, setId, paused }, { paseo }) => {
+    const runtimes = projectId ? [(await hostFor(paseo, setId, sessionId, projectId)).runtime] : await scopedRuntimes(paseo, setId, sessionId);
+    for (const runtime of runtimes) runtime.pause(paused);
+    return { ok: true };
+  });
+  server.handle(consoleDispatchRpc, async ({ sessionId, projectId, setId, workspaceId, text }, { paseo }) => {
+    const { runtime } = await hostFor(paseo, setId, sessionId, projectId);
+    return runtime.dispatch(workspaceId, text);
+  });
+}

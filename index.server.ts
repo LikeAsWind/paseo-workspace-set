@@ -20,6 +20,7 @@ import {
 } from "./shared/rpc";
 import { currentState, eventBusFor, runtimeFor, closeRuntimes, scopedRuntimes, collectionDeleteInfo, deleteCollection } from "./server/paseo/manager";
 import { registerGithubRpc } from "./server/paseo/github-rpc";
+import { registerConsoleRpc } from "./server/paseo/console-rpc";
 import { ROLE_DEFAULT_RULES } from "./shared/schema";
 import { createCoordinator } from "./server/paseo/coordinator";
 import { selectedSession, sessionsOf, sessionView } from "./shared/sessions";
@@ -38,6 +39,7 @@ async function attachCoordinator(paseo: PluginHandlerContext["paseo"], setId: st
 export default function contribute(server: PluginServerContext) {
   const unbindHooks = registerOrchestrationHooks(server);
   registerGithubRpc(server);
+  registerConsoleRpc(server);
   // Host metadata and collection persistence must agree even when two clients bind at once.
   let coordinatorWork = Promise.resolve();
   const serializeCoordinator = <T>(work: () => Promise<T>): Promise<T> => {
