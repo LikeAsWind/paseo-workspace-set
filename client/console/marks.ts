@@ -110,6 +110,43 @@ const KIND_LABELS: Record<string, string> = {
 };
 export const inputLabel = (kind: string): string => KIND_LABELS[kind] ?? kind;
 
+const REPORT_MARKS: Record<"progress" | "waiting" | "ready" | "blocked" | "failed" | "dropped", Mark> = {
+  progress: { label: "进展中", tone: "neutral", icon: "Activity" },
+  waiting: { label: "等待中", tone: "warning", icon: "Clock" },
+  ready: { label: "已就绪", tone: "success", icon: "Check" },
+  blocked: { label: "受阻", tone: "warning", icon: "Ban" },
+  failed: { label: "失败", tone: "danger", icon: "CircleAlert" },
+  dropped: { label: "已放弃", tone: "muted", icon: "Minus" },
+};
+export const reportMark = (state: keyof typeof REPORT_MARKS): Mark => REPORT_MARKS[state];
+
+const ENDED_REASON_LABELS: Record<string, string> = {
+  completed: "正常完成",
+  retried: "触发重试",
+  stopped: "人工停止",
+  interrupted: "执行中断",
+  failed: "执行失败",
+  dropped: "已放弃",
+  timeout: "执行超时",
+};
+export const endedReasonLabel = (reason?: string): string =>
+  reason ? (ENDED_REASON_LABELS[reason] ?? reason) : "";
+
+export function durationText(startAt?: string, endAt?: string): string | null {
+  if (!startAt || !endAt) return null;
+  const start = Date.parse(startAt);
+  const end = Date.parse(endAt);
+  if (!Number.isFinite(start) || !Number.isFinite(end) || end < start) return null;
+  const seconds = Math.round((end - start) / 1000);
+  if (seconds < 60) return `${seconds}s`;
+  const minutes = Math.floor(seconds / 60);
+  const remSec = seconds % 60;
+  if (minutes < 60) return remSec > 0 ? `${minutes}m ${remSec}s` : `${minutes}m`;
+  const hours = Math.floor(minutes / 60);
+  const remMin = minutes % 60;
+  return remMin > 0 ? `${hours}h ${remMin}m` : `${hours}h`;
+}
+
 /** Relative time in zh, falling back to the raw timestamp when unparseable. */
 export function when(at: string, now = Date.now()): string {
   const time = Date.parse(at);

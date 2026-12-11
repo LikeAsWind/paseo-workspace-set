@@ -6,12 +6,28 @@ import { Button, Chip, Pill, Press } from "../ui";
 import type { PillTone, Ui } from "../ui";
 import { fullTime, when } from "./marks";
 
-/** Detail-page header: back affordance on the left, the page title beside it. */
-export function BackBar({ ui, onBack, title }: { ui: Ui; onBack: () => void; title: string }) {
+/** Detail-page header: back affordance on the left, optional title/eyebrow beside it, and right-aligned actions. */
+export function BackBar({
+  ui,
+  onBack,
+  title,
+  eyebrow,
+  right,
+}: {
+  ui: Ui;
+  onBack: () => void;
+  title: string;
+  eyebrow?: string;
+  right?: ReactNode;
+}) {
   return (
     <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
       <Button ui={ui} size="sm" title="返回" icon="ArrowLeft" onPress={onBack} />
-      <Text numberOfLines={1} style={[ui.heading, { flex: 1 }]}>{title}</Text>
+      <View style={{ flex: 1, minWidth: 0 }}>
+        {eyebrow ? <Text numberOfLines={1} style={ui.eyebrow}>{eyebrow}</Text> : null}
+        <Text numberOfLines={1} style={ui.heading}>{title}</Text>
+      </View>
+      {right ? <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>{right}</View> : null}
     </View>
   );
 }
@@ -168,14 +184,23 @@ export function ConfirmPress({
 }
 
 /** Read-only key-value rows used for mandate facts and identifiers. */
-export function KeyValues({ ui, rows }: { ui: Ui; rows: { key: string; value: string }[] }) {
+export function KeyValues({ ui, rows }: { ui: Ui; rows: { key: string; value: string; mono?: boolean }[] }) {
   if (!rows.length) return null;
   return (
     <View style={[ui.inset, { padding: 12, gap: 8 }]}>
       {rows.map((row) => (
-        <View key={row.key} style={{ flexDirection: "row", gap: 10 }}>
-          <Text style={[ui.label, { minWidth: 96 }]}>{row.key}</Text>
-          <Text style={[ui.body, { flex: 1 }]}>{row.value}</Text>
+        <View key={row.key} style={{ flexDirection: "row", alignItems: "flex-start", gap: 10 }}>
+          <Text style={[ui.label, { width: ui.compact ? 76 : 88, flexShrink: 0, paddingTop: 2 }]}>{row.key}</Text>
+          <Text
+            selectable
+            style={[
+              ui.body,
+              { flex: 1, minWidth: 0 },
+              row.mono ? { fontSize: 12, lineHeight: 18 } : undefined,
+            ]}
+          >
+            {row.value}
+          </Text>
         </View>
       ))}
     </View>
