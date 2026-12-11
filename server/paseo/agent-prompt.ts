@@ -43,6 +43,7 @@ ${currentMember.workerRule.trim()}`
 
 export const TEAM_BLACKBOARD_GUIDE = [
   "你当前作为跨仓库全栈研发团队（Team）的协调器运行：",
+  "- 使用 brief_submit 在大规模多仓派发前向开发者提交跨仓需求简报并等待计划审批确认；",
   "- 使用 blackboard_post / blackboard_list / blackboard_read 在会话级「团队黑板」按 #seq 同步接口变更、阶段产物与阻塞；",
   "- 读取其他仓库信息或同步产物时，优先通过黑板 @mentions 定向协作，不打断忙碌中的其他仓库 Worker。",
 ].join("\n");

@@ -274,6 +274,42 @@ export function createOrchestratorTools(setId: string, runtime: PaseoRuntime, hi
         return res;
       },
     }),
+    tool({
+      name: "brief_submit",
+      description: "在多仓大规模派发前提交跨仓库需求简报并请求开发者在「计划审批」中确认。",
+      schema: z.object({
+        title: z.string().min(1),
+        detail: z.string().min(1),
+      }),
+      execute: async (args) => {
+        const attentionId = crypto.randomUUID();
+        const now = new Date().toISOString();
+        await mutatePluginState((state) => {
+          const set = state.sets.find((item) => item.id === setId);
+          if (!set) return state;
+          set.attentions.unshift({
+            id: attentionId,
+            title: `需求简报确认：${args.title}`,
+            detail: args.detail,
+            status: "pending",
+            createdAt: now,
+          });
+          return state;
+        });
+        const bus = await eventBusFor(runtime.paseo, setId);
+        bus.emit({
+          eventType: "brief.submitted",
+          sessionId: runtime.sessionId || "default",
+          source: "hub",
+          target: "attentions",
+          flowKind: "control",
+          status: "pending",
+          summary: `需求简报已提交待确认：${args.title}`,
+          payload: { attentionId },
+        });
+        return { submitted: true, attentionId, status: "pending" };
+      },
+    }),
   );
   return tools.map(tool => wrap(setId, tool, runtime));
 }
