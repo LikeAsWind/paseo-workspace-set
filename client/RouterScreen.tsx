@@ -340,6 +340,7 @@ export function RouterScreen({
                 threadKey={detail.key}
                 onBack={pop}
                 onOpenTicket={openTicket}
+                onOpenThread={openThread}
               />
             </SessionScopeContext.Provider>
           ) : (

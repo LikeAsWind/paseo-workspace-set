@@ -1,8 +1,8 @@
 import { useSessionRpc as useRpc } from "../SessionScope";
 /** Console tickets: card-based filtered list and detail view following the work lifecycle. */
 
-import { useCallback, useEffect, useState, type ReactNode } from "react";
-import { Linking, Text, View } from "react-native";
+import { useCallback, useEffect, useState } from "react";
+import { Text, View } from "react-native";
 import type {
   ConsoleAssignment,
   ConsoleChannelLink,
@@ -24,7 +24,22 @@ import {
   valueLabel,
   when,
 } from "./marks";
-import { BackBar, ConfirmPress, Dot, FilterChips, LoadMore, When, toneColor } from "./widgets";
+import {
+  BackBar,
+  ConfirmPress,
+  DetailCallout,
+  Dot,
+  ExpandableText,
+  FilterChips,
+  LoadMore,
+  PaginationBar,
+  PropertyRows,
+  RECORD_PAGE_SIZE,
+  RecordTabBar,
+  When,
+  openExternalUrl,
+  toneColor,
+} from "./widgets";
 
 type TicketState = "open" | "person" | "working" | "idle" | "ended";
 const STATES: [TicketState, string][] = [
@@ -146,89 +161,6 @@ const INPUT_EMPTY_FALLBACK: Record<string, string> = {
   resumed: "工单已恢复执行",
 };
 
-const openExternalUrl = (url?: string) => {
-  if (!url) return;
-  void Linking.openURL(url).catch(() => {});
-};
-
-function ExpandableText({
-  ui,
-  text,
-  collapsedLines = 4,
-  thresholdChars = 180,
-  style,
-}: {
-  ui: Ui;
-  text: string;
-  collapsedLines?: number;
-  thresholdChars?: number;
-  style?: "body" | "hint";
-}) {
-  const [expanded, setExpanded] = useState(false);
-  const lineCount = text.split("\n").length;
-  const collapsible = text.length > thresholdChars || lineCount > collapsedLines;
-  const textStyle = style === "hint" ? ui.hint : ui.body;
-  return (
-    <View style={{ gap: 4 }}>
-      <Text selectable numberOfLines={collapsible && !expanded ? collapsedLines : undefined} style={textStyle}>
-        {text}
-      </Text>
-      {collapsible ? (
-        <Press
-          ui={ui}
-          role="button"
-          label={expanded ? "收起内容" : "展开全文"}
-          onPress={() => setExpanded((prev) => !prev)}
-          style={{ alignSelf: "flex-start", paddingVertical: 2 }}
-        >
-          <Text style={[ui.label, { color: ui.c.accent }]}>{expanded ? "收起" : "展开全文"}</Text>
-        </Press>
-      ) : null}
-    </View>
-  );
-}
-
-function TicketCallout({
-  ui,
-  tone,
-  icon,
-  title,
-  message,
-  children,
-}: {
-  ui: Ui;
-  tone: "danger" | "warning" | "muted";
-  icon: string;
-  title: string;
-  message: string;
-  children?: ReactNode;
-}) {
-  const accent = toneColor(ui, tone);
-  return (
-    <View
-      style={[
-        ui.inset,
-        {
-          padding: 12,
-          gap: 6,
-          borderColor: tone === "muted" ? ui.c.border : accent,
-          borderLeftWidth: 3,
-          borderLeftColor: accent,
-        },
-      ]}
-    >
-      <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-        <Glyph name={icon} size={14} color={accent} />
-        <Text style={[ui.label, { color: accent, fontWeight: "600" }]}>{title}</Text>
-      </View>
-      <Text selectable style={tone === "danger" ? [ui.body, { color: ui.c.statusDanger }] : ui.body}>
-        {message}
-      </Text>
-      {children}
-    </View>
-  );
-}
-
 function isRedundantNote(detail: ConsoleTicketDetail): boolean {
   const noteText = detail.note?.text.trim();
   if (!noteText) return true;
@@ -239,109 +171,7 @@ function isRedundantNote(detail: ConsoleTicketDetail): boolean {
   return false;
 }
 
-const RECORD_PAGE_SIZE = 5;
 type RecordTab = "assignments" | "inputs" | "threads";
-
-function pageWindow(current: number, totalPages: number): Array<number | "ellipsis-left" | "ellipsis-right"> {
-  if (totalPages <= 5) return Array.from({ length: totalPages }, (_, i) => i + 1);
-  const pages: Array<number | "ellipsis-left" | "ellipsis-right"> = [1];
-  const start = Math.max(2, current - 1);
-  const end = Math.min(totalPages - 1, current + 1);
-  if (start > 2) pages.push("ellipsis-left");
-  for (let p = start; p <= end; p++) pages.push(p);
-  if (end < totalPages - 1) pages.push("ellipsis-right");
-  pages.push(totalPages);
-  return pages;
-}
-
-function PaginationBar({
-  ui,
-  page,
-  total,
-  pageSize = RECORD_PAGE_SIZE,
-  onChange,
-}: {
-  ui: Ui;
-  page: number;
-  total: number;
-  pageSize?: number;
-  onChange: (nextPage: number) => void;
-}) {
-  const totalPages = Math.ceil(total / pageSize);
-  if (totalPages <= 1) return null;
-  const current = Math.min(Math.max(1, page), totalPages);
-  const items = pageWindow(current, totalPages);
-
-  return (
-    <View
-      style={{
-        flexDirection: "row",
-        flexWrap: "wrap",
-        alignItems: "center",
-        justifyContent: "space-between",
-        gap: 10,
-        paddingTop: 6,
-      }}
-    >
-      <Text style={ui.label}>第 {current} / {totalPages} 页 · 共 {total} 条</Text>
-      <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
-        <Button
-          ui={ui}
-          size="sm"
-          title="上一页"
-          icon="ChevronLeft"
-          variant="secondary"
-          disabled={current <= 1}
-          onPress={() => onChange(current - 1)}
-        />
-        {items.map((item) =>
-          typeof item === "string" ? (
-            <Text key={item} style={[ui.label, { paddingHorizontal: 4 }]}>…</Text>
-          ) : (
-            <Press
-              key={item}
-              ui={ui}
-              role="button"
-              label={`第 ${item} 页`}
-              state={{ selected: item === current }}
-              onPress={() => onChange(item)}
-              style={{
-                minWidth: ui.compact ? 38 : 30,
-                minHeight: ui.compact ? 38 : 30,
-                paddingHorizontal: 8,
-                borderRadius: 8,
-                borderWidth: 1,
-                alignItems: "center",
-                justifyContent: "center",
-                borderColor: item === current ? ui.c.accent : ui.c.border,
-                backgroundColor: item === current ? ui.c.accent : ui.c.surface1,
-              }}
-            >
-              <Text
-                style={{
-                  fontSize: 12,
-                  fontWeight: "600",
-                  color: item === current ? ui.c.accentForeground : ui.c.foreground,
-                }}
-              >
-                {item}
-              </Text>
-            </Press>
-          ),
-        )}
-        <Button
-          ui={ui}
-          size="sm"
-          title="下一页"
-          icon="ChevronRight"
-          variant="secondary"
-          disabled={current >= totalPages}
-          onPress={() => onChange(current + 1)}
-        />
-      </View>
-    </View>
-  );
-}
 
 function TicketHeader({
   ui,
@@ -673,35 +503,6 @@ function ThreadRowItem({
   );
 }
 
-function PropertyRows({
-  ui,
-  rows,
-}: {
-  ui: Ui;
-  rows: { key: string; value: string; mono?: boolean }[];
-}) {
-  if (!rows.length) return null;
-  return (
-    <View style={{ gap: 10 }}>
-      {rows.map((row) => (
-        <View key={row.key} style={{ flexDirection: "row", alignItems: "flex-start", gap: 10 }}>
-          <Text style={[ui.label, { width: ui.compact ? 72 : 80, flexShrink: 0, paddingTop: 2 }]}>{row.key}</Text>
-          <Text
-            selectable
-            style={[
-              ui.body,
-              { flex: 1, minWidth: 0 },
-              row.mono ? { fontSize: 12, lineHeight: 18 } : undefined,
-            ]}
-          >
-            {row.value}
-          </Text>
-        </View>
-      ))}
-    </View>
-  );
-}
-
 function DecisionInspectorSection({ ui, decision }: { ui: Ui; decision: ConsoleDecision }) {
   const dMark = decisionMark(decision);
   const [showAllRules, setShowAllRules] = useState(false);
@@ -959,7 +760,7 @@ export function TicketDetail({ ui, setId, ticketId, onBack, onOpenThread, onOpen
       >
         <View style={{ flex: ui.compact ? undefined : 1.75, width: ui.compact ? "100%" : undefined, minWidth: 0, gap: 16 }}>
           {detail.paused && detail.state === "open" ? (
-            <TicketCallout
+            <DetailCallout
               ui={ui}
               tone="warning"
               icon="Pause"
@@ -969,7 +770,7 @@ export function TicketDetail({ ui, setId, ticketId, onBack, onOpenThread, onOpen
           ) : null}
 
           {detail.deliveryError ? (
-            <TicketCallout
+            <DetailCallout
               ui={ui}
               tone="danger"
               icon="CircleAlert"
@@ -979,7 +780,7 @@ export function TicketDetail({ ui, setId, ticketId, onBack, onOpenThread, onOpen
           ) : null}
 
           {showNote && detail.note ? (
-            <TicketCallout
+            <DetailCallout
               ui={ui}
               tone={detail.note.error ? "danger" : "warning"}
               icon={detail.note.error ? "CircleAlert" : "Info"}
@@ -989,7 +790,7 @@ export function TicketDetail({ ui, setId, ticketId, onBack, onOpenThread, onOpen
           ) : null}
 
           {detail.attention ? (
-            <TicketCallout
+            <DetailCallout
               ui={ui}
               tone="warning"
               icon="CircleHelp"
@@ -997,11 +798,11 @@ export function TicketDetail({ ui, setId, ticketId, onBack, onOpenThread, onOpen
               message={detail.attention.question}
             >
               <Text style={ui.hint}>在 Worker 会话里直接回复，或在待决事项面板处理审批。</Text>
-            </TicketCallout>
+            </DetailCallout>
           ) : null}
 
           {detail.ended?.reason ? (
-            <TicketCallout
+            <DetailCallout
               ui={ui}
               tone="muted"
               icon="Flag"
@@ -1021,53 +822,7 @@ export function TicketDetail({ ui, setId, ticketId, onBack, onOpenThread, onOpen
           ) : null}
 
           <View style={[ui.card, { overflow: "hidden" }]}>
-            <View
-              accessibilityRole="tablist"
-              style={{
-                flexDirection: "row",
-                flexWrap: "wrap",
-                borderBottomWidth: 1,
-                borderBottomColor: ui.c.border,
-                paddingHorizontal: 8,
-                gap: 4,
-              }}
-            >
-              {recordTabs.map((tab) => {
-                const selected = recordTab === tab.id;
-                return (
-                  <Press
-                    key={tab.id}
-                    ui={ui}
-                    role="tab"
-                    label={`${tab.label}（${tab.count}）`}
-                    state={{ selected }}
-                    onPress={() => setRecordTab(tab.id)}
-                    style={[
-                      ui.tab,
-                      {
-                        flexDirection: "row",
-                        alignItems: "center",
-                        gap: 6,
-                        borderBottomColor: selected ? ui.c.accent : "transparent",
-                      },
-                    ]}
-                  >
-                    <Text
-                      style={[
-                        ui.tabText,
-                        {
-                          color: selected ? ui.c.foreground : ui.c.foregroundMuted,
-                          fontWeight: selected ? "600" : "500",
-                        },
-                      ]}
-                    >
-                      {tab.label}
-                    </Text>
-                    <Pill ui={ui} tone={selected ? "neutral" : "muted"} label={String(tab.count)} />
-                  </Press>
-                );
-              })}
-            </View>
+            <RecordTabBar ui={ui} tabs={recordTabs} value={recordTab} onChange={setRecordTab} />
 
             {recordTab === "assignments" ? (
               orderedAssignments.length === 0 ? (
