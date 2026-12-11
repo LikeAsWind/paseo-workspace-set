@@ -1,7 +1,7 @@
 import type { PluginHandlerContext } from "@getpaseo/plugin/server";
 import { join } from "node:path";
 import { DATA_DIR, closeConfiguration, getSetById, readPluginState, mutatePluginState, configurationStore } from "../store";
-import { key, latestReport } from "../superagent/core/index.ts";
+import { key, ticketStage } from "../superagent/core/index.ts";
 import { WorkerSlots } from "../superagent/executor/messages.ts";
 import { PaseoRuntime } from "./runtime";
 import { BlackboardStore } from "./blackboard";
@@ -127,14 +127,23 @@ export async function currentState(paseo: Paseo, selection: { sessionId?: string
     const projectId = selected ? selection.projectId : undefined;
     const runtime = await runtimeFor(paseo, set.id, undefined, selected, projectId);
     const view = runtime.project(sessionView(set, selected, projectId));
-    view.runtimeWorkers = [...groups.get(set.id)!.runtimes.values()].filter(item => item.sessionId === runtime.sessionId && !item.isControl && (!projectId || item.projectId === projectId))
-      .flatMap(item => item.store.tickets.list().flatMap(ticket => {
-        const binding = item.worker(ticket.id), origin = item.store.triggers.get(ticket.origin.triggerId);
-        return binding ? [{ ticketId: ticket.id, workspaceId: String(origin?.meta.workspaceId || ""), agentId: binding.agentId, title: ticket.title,
-          state: ticket.ended?.outcome || latestReport(ticket)?.state || "working" }] : [];
-      }));
     const peers = [...groups.get(set.id)!.runtimes.values()].filter(item => item.sessionId === runtime.sessionId);
-    const agents = new Set(peers.filter(item => !projectId || item.projectId === projectId).flatMap(item => [item.coordinatorAgentId, ...item.store.tickets.list().map(ticket => item.worker(ticket.id)?.agentId)]));
+    const visible = projectId ? [runtime] : peers;
+    const agents = new Set<string>();
+    view.runtimeTickets = visible.flatMap(item => {
+      if (item.coordinatorAgentId) agents.add(item.coordinatorAgentId);
+      return item.store.tickets.list().map(ticket => {
+        const binding = item.worker(ticket.id);
+        if (binding) agents.add(binding.agentId);
+        const origin = item.store.triggers.get(ticket.origin.triggerId);
+        const stage = ticketStage(ticket);
+        const status = stage.stage === "ended" ? ticket.ended!.outcome : stage.stage === "person" ? stage.action
+          : stage.stage === "idle" ? "waiting" : stage.action ?? "working";
+        const workerStarted = !item.isControl && binding && ticket.assignments.some(assignment => assignment.id === binding.assignmentId && assignment.startedAt);
+        return { ticketId: ticket.id, workspaceId: item.projectId ?? String(origin?.meta.workspaceId || ""),
+          coordinator: item.isControl, agentId: workerStarted ? binding.agentId : undefined, title: ticket.title, status };
+      });
+    });
     view.attentions = view.attentions.filter(attention => agents.has(attention.agentId));
     if (runtime.isControl) view.members = view.members.map(member => {
       const project = peers.find(item => item.projectId === member.workspaceId);

@@ -48,6 +48,19 @@ async function hostFor(paseo: Paseo, setId: string, sessionId?: string, projectI
   return { store: runtime.store, runtime, set: sessionView(set, sessionId, projectId) };
 }
 
+async function ticketHosts(paseo: Paseo, setId: string, sessionId?: string, projectId?: string): Promise<ViewHost[]> {
+  const root = await hostFor(paseo, setId, sessionId, projectId);
+  if (!root.runtime.isControl) return [root];
+  const runtimes = await scopedRuntimes(paseo, setId, sessionId);
+  return runtimes.map(runtime => runtime === root.runtime ? root : {
+    runtime, store: runtime.store, set: sessionView(root.set, runtime.sessionId, runtime.projectId),
+  });
+}
+
+async function ticketHost(paseo: Paseo, setId: string, sessionId: string | undefined, projectId: string | undefined, ticketId: string) {
+  return (await ticketHosts(paseo, setId, sessionId, projectId)).find(host => host.store.tickets.get(ticketId));
+}
+
 export function registerConsoleRpc(server: PluginServerContext): void {
   server.handle(consoleSettingsSaveRpc, async (input, { paseo }) => {
     const value = SettingsSaveSchema.parse(input);
@@ -106,9 +119,11 @@ export function registerConsoleRpc(server: PluginServerContext): void {
   server.handle(consoleThreadRpc, async ({ sessionId, projectId, setId, key, limit, before }, { paseo }) =>
     ({ thread: threadDetail(await hostFor(paseo, setId, sessionId, projectId), key, before, limit) ?? null }));
   server.handle(consoleTicketsRpc, async ({ sessionId, projectId, setId, state, offset, limit }, { paseo }) =>
-    ticketList(await hostFor(paseo, setId, sessionId, projectId), state, offset, limit));
-  server.handle(consoleTicketRpc, async ({ sessionId, projectId, setId, id }, { paseo }) =>
-    ({ ticket: ticketDetail(await hostFor(paseo, setId, sessionId, projectId), id) ?? null }));
+    ticketList(await ticketHosts(paseo, setId, sessionId, projectId), state, offset, limit));
+  server.handle(consoleTicketRpc, async ({ sessionId, projectId, setId, id }, { paseo }) => {
+    const host = await ticketHost(paseo, setId, sessionId, projectId, id);
+    return { ticket: host ? ticketDetail(host, id) ?? null : null };
+  });
   server.handle(consoleDecisionsRpc, async ({ sessionId, projectId, setId, kinds, window24h, offset, limit }, { paseo }) =>
     decisionList(await hostFor(paseo, setId, sessionId, projectId), kinds, offset, limit, window24h ? new Date(Date.now() - 86_400_000).toISOString() : ""));
   server.handle(consoleSourcesRpc, async ({ sessionId, projectId, setId }, { paseo }) => {
@@ -117,13 +132,17 @@ export function registerConsoleRpc(server: PluginServerContext): void {
   });
 
   server.handle(consoleTicketRetryRpc, async ({ sessionId, projectId, setId, ticketId }, { paseo }) => {
-    const { runtime } = await hostFor(paseo, setId, sessionId, projectId);
+    const host = await ticketHost(paseo, setId, sessionId, projectId, ticketId);
+    if (!host) throw new Error("工单不存在");
+    const { runtime } = host;
     runtime.engine.retryTicket(ticketId);
     runtime.passes.request();
     return { ok: true };
   });
   server.handle(consoleTicketStopRpc, async ({ sessionId, projectId, setId, ticketId }, { paseo }) => {
-    const { runtime } = await hostFor(paseo, setId, sessionId, projectId);
+    const host = await ticketHost(paseo, setId, sessionId, projectId, ticketId);
+    if (!host) throw new Error("工单不存在");
+    const { runtime } = host;
     runtime.stop(ticketId);
     return { ok: true };
   });

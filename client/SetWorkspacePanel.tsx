@@ -1,7 +1,7 @@
 import { useRpc, type PluginWorkspacePanelProps } from "@getpaseo/plugin/client";
 import { ScrollView, TextInput } from "@getpaseo/plugin/client/ui";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Text, View } from "react-native";
+import { Platform, Text, View } from "react-native";
 import { listStateRpc, resolveAttentionRpc, toggleWireRpc } from "../shared/rpc";
 import type { PluginState } from "../shared/schema";
 import { DispatchModal } from "./ActionModals";
@@ -115,7 +115,7 @@ export function SetWorkspacePanel({ theme, layout, navigation, openScreen }: Plu
 
   return (
     <SessionScopeContext.Provider value={{ sessionId: activeSet.selectedSessionId }}>
-      <View style={{ flex: 1, backgroundColor: ui.c.surface0 }}>
+      <View {...(Platform.OS === "web" ? ({ className: "ws-sidebar-enter ws-theme-root" } as object) : {})} style={{ flex: 1, backgroundColor: ui.c.surface0 }}>
         <WebMotionStyles ui={ui} />
         <View style={{ padding, gap: 10, borderBottomWidth: 1, borderBottomColor: ui.c.border }}>
           <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 }}>

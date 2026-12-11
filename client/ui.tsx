@@ -67,13 +67,43 @@ export function WebMotionStyles({ ui }: { ui: Ui }) {
       from { opacity: 0; transform: translateY(6px); }
       to { opacity: 1; transform: translateY(0); }
     }
+    @keyframes wsTopologyGlow {
+      0%, 100% { opacity: 0.10; }
+      50% { opacity: 0.15; }
+    }
+    .ws-topology-glow {
+      animation: wsTopologyGlow 12s ease-in-out infinite;
+    }
     @keyframes wsPulseRing {
       0% { transform: scale(0.95); opacity: 0.7; }
       70% { transform: scale(1.65); opacity: 0; }
       100% { transform: scale(1.65); opacity: 0; }
     }
+    @keyframes wsShimmer {
+      0% { background-position: -200% 0; }
+      100% { background-position: 200% 0; }
+    }
+    @keyframes wsShake {
+      0%, 100% { transform: translateX(0); }
+      20% { transform: translateX(-4px); }
+      45% { transform: translateX(4px); }
+      70% { transform: translateX(-2px); }
+      85% { transform: translateX(2px); }
+    }
     .ws-fade-in {
-      animation: wsFadeSlide 240ms cubic-bezier(0.22, 1, 0.36, 1) both;
+      animation: wsFadeSlide 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
+    }
+    .ws-shake {
+      animation: wsShake 200ms ease-in-out;
+    }
+    .ws-shimmer {
+      background: linear-gradient(90deg, ${ui.c.surface1} 25%, ${ui.c.surface2} 50%, ${ui.c.surface1} 75%);
+      background-size: 200% 100%;
+      animation: wsShimmer 1.4s ease-in-out infinite;
+    }
+    .ws-pressable:active {
+      transform: scale(0.97);
+      transition: transform 160ms cubic-bezier(0.22, 1, 0.36, 1) !important;
     }
     .ws-card-interactive {
       transition: transform 160ms cubic-bezier(0.22, 1, 0.36, 1),
@@ -84,16 +114,114 @@ export function WebMotionStyles({ ui }: { ui: Ui }) {
       transform: translateY(-1px);
       border-color: ${ui.c.accent} !important;
     }
-    .ws-card-interactive:focus-visible {
+    .ws-card-interactive:focus-visible, .ws-pressable:focus-visible {
       outline: 2px solid ${ui.c.accent};
       outline-offset: 2px;
     }
+    @keyframes wsErrorPop {
+      0% { opacity: 0; transform: scale(0.45) rotate(-8deg); }
+      70% { opacity: 1; transform: scale(1.14) rotate(2deg); }
+      100% { opacity: 1; transform: scale(1) rotate(0deg); }
+    }
+    @keyframes wsIndeterminate {
+      0% { transform: translateX(-100%) scaleX(0.35); }
+      50% { transform: translateX(30%) scaleX(0.65); }
+      100% { transform: translateX(120%) scaleX(0.35); }
+    }
+    @keyframes wsEmptyFloat {
+      0%, 100% { transform: translateY(0); }
+      50% { transform: translateY(-4px); }
+    }
+    @keyframes wsNodeBreathe {
+      0%, 100% { transform: translateY(0); }
+      50% { transform: translateY(-2.5px); }
+    }
+    @keyframes wsEdgeSpin {
+      0% { transform: rotate(0deg); }
+      100% { transform: rotate(360deg); }
+    }
+    @keyframes wsSidebarIn {
+      from { opacity: 0; transform: translateX(-14px); }
+      to { opacity: 1; transform: translateX(0); }
+    }
+    @keyframes wsModalSpring {
+      from { opacity: 0; transform: scale(0.94) translateY(8px); }
+      to { opacity: 1; transform: scale(1) translateY(0); }
+    }
+    @keyframes wsHoverDimRecover {
+      0% { opacity: 1; }
+      30% { opacity: 0.84; }
+      100% { opacity: 1; }
+    }
+    .ws-theme-root {
+      transition: background-color 260ms ease, color 220ms ease, border-color 220ms ease;
+    }
+    .ws-error-pop {
+      animation: wsErrorPop 280ms cubic-bezier(0.34, 1.56, 0.64, 1) both;
+    }
+    .ws-indeterminate-bar {
+      animation: wsIndeterminate 1.35s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+      will-change: transform;
+    }
+    .ws-empty-float {
+      animation: wsEmptyFloat 3.2s ease-in-out infinite;
+    }
+    .ws-node-breathe {
+      animation: wsNodeBreathe 4.2s ease-in-out infinite;
+    }
+    .ws-edge-light::before {
+      content: "";
+      position: absolute;
+      inset: -1px;
+      border-radius: inherit;
+      padding: 1.5px;
+      background: conic-gradient(from 0deg, transparent 0%, ${ui.c.accent} 20%, transparent 40%);
+      -webkit-mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+      -webkit-mask-composite: xor;
+      mask-composite: exclude;
+      pointer-events: none;
+      opacity: 0.72;
+    }
+    .ws-sidebar-enter {
+      animation: wsSidebarIn 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
+    }
+    .ws-modal-enter {
+      animation: wsModalSpring 240ms cubic-bezier(0.34, 1.36, 0.64, 1) both;
+      backdrop-filter: blur(12px);
+    }
+    .ws-hover-dim:hover {
+      animation: wsHoverDimRecover 280ms ease;
+    }
+    .ws-card-interactive {
+      position: relative;
+    }
+    .ws-card-interactive::after {
+      content: "";
+      position: absolute;
+      inset: 0;
+      border-radius: inherit;
+      opacity: 0;
+      pointer-events: none;
+      filter: drop-shadow(0 6px 14px ${ui.c.accent}33);
+      transition: opacity 180ms ease;
+    }
+    .ws-card-interactive:hover::after {
+      opacity: 1;
+    }
+    .ws-liquid-glass {
+      backdrop-filter: blur(14px) saturate(1.28);
+      -webkit-backdrop-filter: blur(14px) saturate(1.28);
+      transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1);
+    }
     @media (prefers-reduced-motion: reduce) {
-      .ws-fade-in, .ws-card-interactive {
+      .ws-fade-in, .ws-shake, .ws-shimmer, .ws-card-interactive,
+      .ws-pressable, .ws-error-pop, .ws-indeterminate-bar,
+      .ws-empty-float, .ws-node-breathe, .ws-sidebar-enter, .ws-modal-enter,
+      .ws-hover-dim, .ws-theme-root, .ws-liquid-glass, .ws-topology-glow {
         animation: none !important;
         transition: none !important;
       }
-      .ws-card-interactive:hover {
+      .ws-card-interactive:hover, .ws-pressable:active {
         transform: none !important;
       }
     }
@@ -654,4 +782,233 @@ export function useAction() {
     [toast],
   );
   return { busy, run, toast };
+}
+
+export function AnimatedNumber({ value, style }: { value: number; style?: StyleProp<TextStyle> }) {
+  const [display, setDisplay] = useState(value);
+  const prevRef = useRef(value);
+  useMemo(() => {
+    if (Platform.OS !== "web" || typeof globalThis.requestAnimationFrame !== "function") {
+      prevRef.current = value;
+      return;
+    }
+    const start = prevRef.current;
+    const diff = value - start;
+    if (diff === 0) return;
+    const startedAt = Date.now();
+    const duration = 260;
+    let raf = 0;
+    const step = () => {
+      const t = Math.min(1, (Date.now() - startedAt) / duration);
+      const eased = 1 - Math.pow(1 - t, 3);
+      setDisplay(Math.round(start + diff * eased));
+      if (t < 1) raf = globalThis.requestAnimationFrame(step);
+      else prevRef.current = value;
+    };
+    raf = globalThis.requestAnimationFrame(step);
+    return () => globalThis.cancelAnimationFrame?.(raf);
+  }, [value]);
+  return <Text style={style}>{Platform.OS === "web" ? display : value}</Text>;
+}
+
+export function SkeletonBlock({ ui, height = 18, width = "100%" }: { ui: Ui; height?: number; width?: number | `${number}%` }) {
+  return (
+    <View
+      {...(Platform.OS === "web" ? ({ className: "ws-shimmer" } as object) : {})}
+      style={{
+        height,
+        width,
+        borderRadius: 8,
+        backgroundColor: ui.c.surface2,
+      }}
+    />
+  );
+}
+
+export function ProgressBar({ ui, progress, tone = "accent" }: { ui: Ui; progress: number; tone?: "accent" | "success" | "warning" | "danger" }) {
+  const clamped = Math.max(0, Math.min(1, progress));
+  const color = tone === "success" ? ui.c.statusSuccess : tone === "warning" ? ui.c.statusWarning : tone === "danger" ? ui.c.statusDanger : ui.c.accent;
+  return (
+    <View style={{ height: 4, width: "100%", borderRadius: 999, backgroundColor: ui.c.surface2, overflow: "hidden" }}>
+      <View
+        style={{
+          height: "100%",
+          width: "100%",
+          backgroundColor: color,
+          transformOrigin: "left center",
+          transform: [{ scaleX: clamped }],
+        } as ViewStyle}
+      />
+    </View>
+  );
+}
+
+export function DonutChart({
+  segments,
+  size = 68,
+  strokeWidth = 8,
+  trackColor,
+  centerLabel,
+  centerColor,
+}: {
+  segments: Array<{ key: string; value: number; color: string }>;
+  size?: number;
+  strokeWidth?: number;
+  trackColor: string;
+  centerLabel?: string;
+  centerColor?: string;
+}) {
+  if (Platform.OS !== "web") return null;
+  const radius = (size - strokeWidth) / 2;
+  const circumference = 2 * Math.PI * radius;
+  const total = segments.reduce((acc, s) => acc + Math.max(0, s.value), 0);
+  let offset = 0;
+
+  return (
+    <View style={{ width: size, height: size, alignItems: "center", justifyContent: "center", position: "relative" }}>
+      {createElement(
+        "svg",
+        { width: size, height: size, viewBox: `0 0 ${size} ${size}`, style: { transform: "rotate(-90deg)", display: "block" } },
+        createElement("circle", {
+          cx: size / 2,
+          cy: size / 2,
+          r: radius,
+          fill: "none",
+          stroke: trackColor,
+          strokeWidth,
+        }),
+        ...(total > 0
+          ? segments
+              .filter((s) => s.value > 0)
+              .map((s) => {
+                const len = (s.value / total) * circumference;
+                const dashArray = `${len.toFixed(2)} ${(circumference - len).toFixed(2)}`;
+                const dashOffset = -offset;
+                offset += len;
+                return createElement("circle", {
+                  key: s.key,
+                  cx: size / 2,
+                  cy: size / 2,
+                  r: radius,
+                  fill: "none",
+                  stroke: s.color,
+                  strokeWidth,
+                  strokeLinecap: "round",
+                  strokeDasharray: dashArray,
+                  strokeDashoffset: dashOffset,
+                  style: { transition: "stroke-dasharray 420ms cubic-bezier(0.22, 1, 0.36, 1), stroke-dashoffset 420ms cubic-bezier(0.22, 1, 0.36, 1)" },
+                });
+              })
+          : []),
+      )}
+      {centerLabel ? (
+        <Text style={{ position: "absolute", fontSize: 12, fontWeight: "700", color: centerColor ?? trackColor, fontVariant: ["tabular-nums"] }}>
+          {centerLabel}
+        </Text>
+      ) : null}
+    </View>
+  );
+}
+
+export function DeterminateProgress({
+  ui,
+  completed,
+  total,
+  label,
+}: {
+  ui: Ui;
+  completed: number;
+  total: number;
+  label?: string;
+}) {
+  const ratio = total > 0 ? Math.max(0, Math.min(1, completed / total)) : 0;
+  return (
+    <View style={{ gap: 4 }}>
+      <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center" }}>
+        <Text style={ui.hint}>{label ?? "任务进度"}</Text>
+        <Text style={[ui.hint, { fontVariant: ["tabular-nums"] }]}>{completed}/{total}</Text>
+      </View>
+      <ProgressBar ui={ui} progress={ratio} tone={completed >= total && total > 0 ? "success" : "accent"} />
+    </View>
+  );
+}
+
+export function IndeterminateBar({ ui, label }: { ui: Ui; label?: string }) {
+  return (
+    <View style={{ gap: 4 }}>
+      {label ? <Text style={ui.hint}>{label}</Text> : null}
+      <View style={{ height: 4, width: "100%", borderRadius: 999, backgroundColor: ui.c.surface2, overflow: "hidden" }}>
+        <View
+          {...(Platform.OS === "web" ? ({ className: "ws-indeterminate-bar" } as object) : {})}
+          style={{
+            height: "100%",
+            width: "100%",
+            borderRadius: 999,
+            backgroundColor: ui.c.accent,
+          }}
+        />
+      </View>
+    </View>
+  );
+}
+
+export function ErrorIconPop({ color, size = 14 }: { color: string; size?: number }) {
+  return (
+    <View {...(Platform.OS === "web" ? ({ className: "ws-error-pop" } as object) : {})}>
+      <Glyph name="AlertTriangle" size={size} color={color} />
+    </View>
+  );
+}
+
+export function EmptyIllustration({
+  ui,
+  kind,
+  title,
+  message,
+}: {
+  ui: Ui;
+  kind: "topology" | "events" | "tickets" | "contracts";
+  title?: string;
+  message: string;
+}) {
+  return (
+    <View
+      style={{
+        alignItems: "center",
+        gap: 10,
+        padding: ui.compact ? 16 : 24,
+        borderWidth: 1,
+        borderStyle: "dashed",
+        borderColor: ui.c.border,
+        borderRadius: 12,
+        backgroundColor: ui.c.surface0,
+      }}
+    >
+      {Platform.OS === "web" ? (
+        <View {...({ className: "ws-empty-float" } as object)}>
+          {createElement(
+            "svg",
+            { width: 64, height: 48, viewBox: "0 0 64 48", style: { display: "block" } },
+            kind === "topology"
+              ? [
+                  createElement("circle", { key: "c1", cx: 14, cy: 24, r: 6, fill: "none", stroke: ui.c.accent, strokeWidth: 1.8 }),
+                  createElement("circle", { key: "c2", cx: 50, cy: 14, r: 5, fill: "none", stroke: ui.c.foregroundMuted, strokeWidth: 1.6 }),
+                  createElement("circle", { key: "c3", cx: 50, cy: 34, r: 5, fill: "none", stroke: ui.c.foregroundMuted, strokeWidth: 1.6 }),
+                  createElement("path", { key: "p1", d: "M20 24 C 32 24, 32 14, 45 14", fill: "none", stroke: ui.c.border, strokeWidth: 1.5, strokeDasharray: "3 3" }),
+                  createElement("path", { key: "p2", d: "M20 24 C 32 24, 32 34, 45 34", fill: "none", stroke: ui.c.border, strokeWidth: 1.5, strokeDasharray: "3 3" }),
+                ]
+              : [
+                  createElement("rect", { key: "r1", x: 10, y: 10, width: 44, height: 8, rx: 4, fill: ui.c.surface2 }),
+                  createElement("rect", { key: "r2", x: 10, y: 22, width: 34, height: 8, rx: 4, fill: ui.c.surface2 }),
+                  createElement("rect", { key: "r3", x: 10, y: 34, width: 24, height: 6, rx: 3, fill: ui.c.accent, opacity: 0.45 }),
+                ],
+          )}
+        </View>
+      ) : (
+        <Glyph name="Sparkles" size={22} color={ui.c.foregroundMuted} />
+      )}
+      {title ? <Text style={ui.bodyStrong}>{title}</Text> : null}
+      <Text style={[ui.hint, { textAlign: "center", maxWidth: 420 }]}>{message}</Text>
+    </View>
+  );
 }

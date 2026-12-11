@@ -164,6 +164,42 @@ it("rejects using a task worker as coordinator", async () => {
   expect(agent.setMetadata).not.toHaveBeenCalled();
 });
 
+it("includes project tickets without Workers in the topology and session ticket list", async () => {
+  const { save, create, input, paseo, handlers } = await boot();
+  const set = await save({ ...input, members: [...input.members, { ...input.members[0], workspaceId: "api", alias: "api" }] });
+  const { selectedSessionId: sessionId } = await create(set.id);
+  const { selectedSessionId: otherSessionId } = await create(set.id, "Other");
+  const { currentState, hierarchyFor, runtimeFor } = await import("../server/paseo/manager");
+  const root = await runtimeFor(paseo, set.id, undefined, sessionId);
+  const other = await runtimeFor(paseo, set.id, undefined, otherSessionId);
+  const parent = root.dispatch("web", "Build");
+  other.dispatch("web", "Other session");
+  await root.idle();
+  const hierarchy = await hierarchyFor(paseo, set.id, sessionId);
+  const { triggerId } = await hierarchy.delegate(parent.ticketId, "web", "Build API", "build-api");
+  const project = await runtimeFor(paseo, set.id, undefined, sessionId, "web");
+  const { ticketId } = project.engine.decide(triggerId, { kind: "accept", title: "Build API", scope: "Build API", reason: { code: "explicitRouted" } });
+  project.passes.request();
+  await project.idle();
+  expect(project.worker(ticketId!)).toBeUndefined();
+  expect((await currentState(paseo, { sessionId })).sets[0].runtimeTickets).toEqual(expect.arrayContaining([
+    expect.objectContaining({ ticketId: parent.ticketId, coordinator: true, agentId: undefined }),
+    expect.objectContaining({ ticketId, workspaceId: "web", status: "failed", agentId: undefined }),
+  ]));
+  expect((await currentState(paseo, { sessionId, projectId: "web" })).sets[0].runtimeTickets?.map(ticket => ticket.ticketId)).toEqual([ticketId]);
+
+  const scope = { setId: set.id, sessionId };
+  const list = (params: object) => handlers.get("workspace_set.console.tickets")({ ...scope, state: "open", offset: 0, limit: 20, ...params }, { paseo });
+  const detail = (params: object) => handlers.get("workspace_set.console.ticket")({ ...scope, id: ticketId, ...params }, { paseo });
+  expect(await list({ limit: 1 })).toMatchObject({ total: 2, next_offset: 1 });
+  expect((await list({ projectId: "web" })).items.map((item: { id: string }) => item.id)).toEqual([ticketId]);
+  expect((await list({ sessionId: otherSessionId })).items.map((item: { id: string }) => item.id)).not.toContain(ticketId);
+  expect(await detail({})).toMatchObject({ ticket: { id: ticketId, stage: { stage: "person", action: "failed" } } });
+  expect(await detail({ sessionId: otherSessionId })).toEqual({ ticket: null });
+  await handlers.get("workspace_set.console.ticket.stop")({ ...scope, ticketId }, { paseo });
+  expect(await list({ state: "ended" })).toMatchObject({ total: 1, items: [{ id: ticketId, ended: { outcome: "stopped" } }] });
+});
+
 it("keeps project requester identity in sync after replacing the main coordinator", async () => {
   const { save, create, input, paseo, handlers, agent, reused, readPluginState } = await boot();
   const set = await save({ ...input, members: [...input.members, { ...input.members[0], workspaceId: "api", alias: "api" }] });

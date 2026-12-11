@@ -1,12 +1,13 @@
-import { usePaseo, useRpc, type PluginScreenProps } from "@getpaseo/plugin/client";
-import { ScrollView, TextInput } from "@getpaseo/plugin/client/ui";
-import { useCallback, useEffect, useRef, useState } from "react";
-import { Text, View } from "react-native";
-import type { ConsoleSearch } from "../shared/console";
-import type { RuntimeEventEnvelope } from "../shared/events";
+import {type PluginScreenProps, usePaseo, useRpc} from "@getpaseo/plugin/client";
+import {ScrollView, TextInput} from "@getpaseo/plugin/client/ui";
+import {useCallback, useEffect, useRef, useState} from "react";
+import {Platform, Text, View} from "react-native";
+import type {ConsoleSearch} from "../shared/console";
+import type {BlackboardPost, RuntimeEventEnvelope} from "../shared/events";
 import {
+  blackboardListRpc,
+  blackboardPostRpc,
   consoleEventsRpc,
-  unbindOrchestratorRpc,
   consoleSearchRpc,
   listStateRpc,
   pauseSetWorkersRpc,
@@ -15,35 +16,36 @@ import {
   setActiveSetRpc,
   syncSetContractsRpc,
   toggleWireRpc,
+  unbindOrchestratorRpc,
   upsertContractRpc,
 } from "../shared/rpc";
-import type { PluginState, WorkspaceMember } from "../shared/schema";
-import { BindOrchestratorModal, DispatchModal, SetPicker } from "./ActionModals";
-import { Decisions, Sources } from "./console/Decisions";
-import { Overview } from "./console/Overview";
-import { ThreadDetail, Threads } from "./console/Threads";
-import { TicketDetail, Tickets } from "./console/Tickets";
-import { Caption } from "./console/widgets";
-import { TopologyCanvas } from "./TopologyCanvas";
-import { SetEditorModal } from "./SetEditorModal";
-import { SharedContractsList } from "./SharedContractsList";
-import { SessionScopeContext, type SessionScope } from "./SessionScope";
-import { DeleteSetModal } from "./DeleteSetModal";
-import { SessionPicker } from "./SessionPicker";
-import { ContractHelp } from "./ContractHelp";
+import type {PluginState, WorkspaceMember} from "../shared/schema";
+import {BindOrchestratorModal, DispatchModal, SetPicker} from "./ActionModals";
+import {Decisions, Sources} from "./console/Decisions";
+import {Overview} from "./console/Overview";
+import {ThreadDetail, Threads} from "./console/Threads";
+import {TicketDetail, Tickets} from "./console/Tickets";
+import {Caption} from "./console/widgets";
+import {TopologyCanvas} from "./TopologyCanvas";
+import {webglPool} from "./webgl-manager";
+import {SetEditorModal} from "./SetEditorModal";
+import {SharedContractsList} from "./SharedContractsList";
+import {type SessionScope, SessionScopeContext} from "./SessionScope";
+import {DeleteSetModal} from "./DeleteSetModal";
+import {SessionPicker} from "./SessionPicker";
+import {ContractHelp} from "./ContractHelp";
 import {
   Button,
-  Chip,
+  errorMessage,
   Glyph,
   Notice,
   Pill,
   Press,
   SectionHeader,
-  StatTile,
-  WebMotionStyles,
-  errorMessage,
+  SkeletonBlock,
   useAction,
   useUi,
+  WebMotionStyles,
 } from "./ui";
 
 interface HostWorkspaceItem {
@@ -54,7 +56,7 @@ interface HostWorkspaceItem {
 }
 
 type NavTab = "routing" | "overview" | "tickets" | "threads" | "decisions" | "sources";
-type Detail = { kind: "thread"; key: string; title: string } | { kind: "ticket"; id: string; title: string };
+type Detail = { kind: "thread"; key: string; title: string; projectId?: string } | { kind: "ticket"; id: string; title: string };
 type SearchResult = { type: "thread" | "ticket" | "trigger"; ref: string; title: string };
 
 const NAV_TABS: Array<[NavTab, string]> = [
@@ -83,6 +85,8 @@ export function RouterScreen({
   const resolveAttention = useRpc(resolveAttentionRpc);
   const searchRpc = useRpc(consoleSearchRpc);
   const eventsRpc = useRpc(consoleEventsRpc);
+  const bbListRpc = useRpc(blackboardListRpc);
+  const bbPostRpc = useRpc(blackboardPostRpc);
   const unbindOrchestrator = useRpc(unbindOrchestratorRpc);
   const ui = useUi(theme, layout);
   const action = useAction();
@@ -98,6 +102,7 @@ export function RouterScreen({
   const [query, setQuery] = useState("");
   const [results, setResults] = useState<ConsoleSearch | null>(null);
   const [events, setEvents] = useState<RuntimeEventEnvelope[]>([]);
+  const [blackboard, setBlackboard] = useState<{ items: BlackboardPost[]; total: number } | null>(null);
   const [topoMode, setTopoMode] = useState<"live" | "replay">("live");
   const latestSeqRef = useRef(0);
 
@@ -142,25 +147,58 @@ export function RouterScreen({
   useEffect(() => {
     latestSeqRef.current = 0;
     setEvents([]);
+    setBlackboard(null);
   }, [activeSet?.id, activeSet?.selectedSessionId, scope.projectId]);
 
   useEffect(() => {
     if (!loaded || nav !== "routing" || !activeSet?.selectedSessionId || activeSet.deletion || action.busy || editorOpen || dispatchOpen || bindOpen || deleteOpen) return;
     let current = true, running = false;
+    const fetchEvents = async () => {
+      try {
+        const [res, bb] = await Promise.all([
+          eventsRpc({
+            setId: activeSet.id,
+            sessionId: activeSet.selectedSessionId,
+            projectId: scope.projectId,
+            sinceSeq: latestSeqRef.current,
+            limit: 120,
+          }),
+          bbListRpc({
+            setId: activeSet.id,
+            sessionId: activeSet.selectedSessionId,
+            limit: 50,
+          }),
+        ]);
+        if (!current) return;
+        setBlackboard(bb);
+        if (res.items.length > 0) {
+          latestSeqRef.current = res.latestSeq;
+          setEvents(prev => {
+            const seen = new Set(prev.map(e => e.eventId));
+            const merged = [...prev, ...res.items.filter(e => !seen.has(e.eventId))];
+            return merged.slice(-200);
+          });
+        }
+      } catch { /* Keep existing event buffer on transient failure. */ }
+    };
+    void fetchEvents();
     const timer = setInterval(async () => {
       if (running) return;
       running = true;
       const version = loadVersion.current;
       try {
-        const next = await listState(scope);
+        const [next] = await Promise.all([
+          listState(scope),
+          topoMode === "live" ? fetchEvents() : Promise.resolve(),
+        ]);
         if (!current || version !== loadVersion.current) return;
         if (next.sets.some(set => set.id === activeSet.id)) setState({ ...next, activeSetId: activeSet.id });
         else { ++loadVersion.current; setScope({}); setStack([]); setState(next); }
       } catch { /* Keep the current view; manual refresh reports request failures. */ }
       finally { running = false; }
-    }, 5000);
+    }, 3000);
     return () => { current = false; clearInterval(timer); };
-  }, [loaded, nav, topoMode, activeSet?.id, activeSet?.selectedSessionId, activeSet?.deletion, scope, listState, eventsRpc, action.busy, editorOpen, dispatchOpen, bindOpen, deleteOpen]);
+  }, [loaded, nav, topoMode, activeSet?.id, activeSet?.selectedSessionId, activeSet?.deletion, scope, listState, eventsRpc, bbListRpc, action.busy, editorOpen, dispatchOpen, bindOpen, deleteOpen]);
 
 
   useEffect(() => {
@@ -196,7 +234,7 @@ export function RouterScreen({
     setResults(null);
   };
   const pop = () => setStack((prev) => prev.slice(0, -1));
-  const openThread = (key: string, title: string) => push({ kind: "thread", key, title });
+  const openThread = (key: string, title: string, projectId?: string) => push({ kind: "thread", key, title, projectId });
   const openTicket = (id: string, title: string) => push({ kind: "ticket", id, title });
 
   const containerStyle = {
@@ -206,6 +244,11 @@ export function RouterScreen({
     padding: ui.compact ? 16 : 28,
     gap: 20,
   };
+
+  const detail = stack.at(-1) ?? null;
+  useEffect(() => {
+    if (nav !== "routing" || detail) webglPool.disposeByRoute("routing");
+  }, [nav, detail]);
 
   if (loadError) {
     return (
@@ -229,8 +272,21 @@ export function RouterScreen({
   if (!loaded) {
     return (
       <View style={{ flex: 1, backgroundColor: ui.c.surface0 }}>
+        <WebMotionStyles ui={ui} />
         <View style={containerStyle}>
-          <Notice ui={ui} icon="spinner" message="正在加载 Workspace Set…" />
+          <View style={[ui.card, { padding: 18, gap: 14 }]}>
+            <SkeletonBlock ui={ui} height={24} width="38%" />
+            <SkeletonBlock ui={ui} height={14} width="64%" />
+            <View style={{ flexDirection: "row", gap: 12 }}>
+              <SkeletonBlock ui={ui} height={84} width="32%" />
+              <SkeletonBlock ui={ui} height={84} width="32%" />
+              <SkeletonBlock ui={ui} height={84} width="32%" />
+            </View>
+          </View>
+          <View style={[ui.card, { padding: 18, gap: 12 }]}>
+            <SkeletonBlock ui={ui} height={18} width="26%" />
+            <SkeletonBlock ui={ui} height={180} width="100%" />
+          </View>
         </View>
       </View>
     );
@@ -252,7 +308,6 @@ export function RouterScreen({
 
   const keyError = contractSubmitted && !contractKey.trim() ? "请输入契约名称。" : "";
   const bodyError = contractSubmitted && !contractBody.trim() ? "请输入契约内容。" : "";
-  const detail = stack.at(-1) ?? null;
 
   const searchRows: SearchResult[] = results
     ? [
@@ -269,18 +324,21 @@ export function RouterScreen({
 
   return (
     <SessionScopeContext.Provider key={activeSet?.id + ":" + activeSet?.selectedSessionId + ":" + scope.projectId} value={{ sessionId: activeSet?.selectedSessionId, projectId: scope.projectId }}>
-    <View style={{ flex: 1, backgroundColor: ui.c.surface0 }}>
+    <View {...(Platform.OS === "web" ? ({ className: "ws-theme-root" } as object) : {})} style={{ flex: 1, backgroundColor: ui.c.surface0 }}>
       <WebMotionStyles ui={ui} />
       <ScrollView contentContainerStyle={containerStyle}>
-        {detail && activeSet && !activeSet.deletion ? (
-          detail.kind === "thread" ? (
-            <ThreadDetail
-              ui={ui}
-              setId={activeSet.id}
-              threadKey={detail.key}
-              onBack={pop}
-              onOpenTicket={(id, title) => openTicket(id, title)}
-            />
+        {detail && activeSet && hasSession ? (
+          <View {...(Platform.OS === "web" ? ({ className: "ws-modal-enter" } as object) : {})} style={{ gap: 14 }}>
+            {detail.kind === "thread" ? (
+            <SessionScopeContext.Provider value={{ sessionId: activeSet.selectedSessionId, projectId: detail.projectId ?? scope.projectId }}>
+              <ThreadDetail
+                ui={ui}
+                setId={activeSet.id}
+                threadKey={detail.key}
+                onBack={pop}
+                onOpenTicket={openTicket}
+              />
+            </SessionScopeContext.Provider>
           ) : (
             <TicketDetail
               ui={ui}
@@ -290,10 +348,10 @@ export function RouterScreen({
               onOpenThread={openThread}
               onOpenAgent={openAgent}
             />
-          )
+            )}
+          </View>
         ) : (
           <>
-            {/* Editorial Top Bar */}
             <View
               style={{
                 flexDirection: ui.compact ? "column" : "row",
@@ -489,13 +547,31 @@ export function RouterScreen({
                       ui={ui}
                       set={activeSet}
                       events={events}
+                      blackboardPosts={blackboard?.items}
+                      blackboardTotal={blackboard?.total ?? null}
+                      onPostBlackboard={async (input) => {
+                        const created = await bbPostRpc({
+                          setId: activeSet.id,
+                          sessionId: activeSet.selectedSessionId,
+                          author: "Developer",
+                          authorRole: "human",
+                          type: input.type,
+                          title: input.title,
+                          body: input.body,
+                          mentions: input.mentions ?? [],
+                        });
+                        setBlackboard(prev => ({
+                          items: [...(prev?.items.filter(post => post.id !== created.id) ?? []), created].sort((a, b) => a.seq - b.seq).slice(-50),
+                          total: Math.max(prev?.total ?? 0, created.seq),
+                        }));
+                        action.toast.show(`已发布黑板帖 #${created.seq}`, { variant: "success" });
+                      }}
                       mode={topoMode}
                       onModeChange={setTopoMode}
                       onOpenAgent={openAgent}
                       onOpenTicket={openTicket}
                       onInspectProject={workspaceId => { ++loadVersion.current; setLoaded(false); setStack([]); setQuery(""); setScope({ sessionId: activeSet.selectedSessionId, projectId: workspaceId }); setNav("tickets"); }}
                       onJumpWorkspace={handleJumpWorkspace}
-                      onBindOrchestrator={activeSet.selectedSessionId && !scope.projectId ? () => setBindOpen(true) : undefined}
                       onUnbindOrchestrator={activeSet.selectedSessionId && !scope.projectId ? () => action.run("unbind", async () => {
                         await unbindOrchestrator({ setId: activeSet.id, sessionId: activeSet.selectedSessionId });
                         await loadData();

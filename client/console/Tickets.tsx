@@ -96,6 +96,7 @@ function TicketRowCard({ ui, row, onOpen }: { ui: Ui; row: ConsoleTicketRow; onO
           <Text style={ui.label}>{when(row.updatedAt)}</Text>
         </View>
       </View>
+      {row.scopeLabel ? <Text numberOfLines={1} style={ui.label}>{row.scopeLabel}</Text> : null}
       {(row.summary || row.note) ? (
         <Text numberOfLines={2} style={row.note?.error ? ui.error : ui.hint}>
           {row.note?.text || row.summary}
@@ -124,7 +125,7 @@ export function TicketDetail({ ui, setId, ticketId, onBack, onOpenThread, onOpen
   setId: string;
   ticketId: string;
   onBack: () => void;
-  onOpenThread: (key: string, title: string) => void;
+  onOpenThread: (key: string, title: string, projectId?: string) => void;
   onOpenAgent: (agentId: string) => void;
 }) {
   const ticket = useRpc(consoleTicketRpc);
@@ -254,7 +255,7 @@ export function TicketDetail({ ui, setId, ticketId, onBack, onOpenThread, onOpen
           <View style={{ gap: 8 }}>
             {detail.threadViews.map((thread) => (
               <Press key={thread.key} ui={ui} role="button" label={`打开会话 ${thread.title}`}
-                onPress={() => onOpenThread(thread.key, thread.title)}
+                onPress={() => onOpenThread(thread.key, thread.title, detail.projectId)}
                 style={[ui.card, { flexDirection: "row", alignItems: "center", gap: 8, padding: 12 }]}>
                 <Text numberOfLines={1} style={[ui.bodyStrong, { flex: 1 }]}>{thread.title}</Text>
                 {thread.context ? <Pill ui={ui} tone="muted" label="仅上下文" /> : null}

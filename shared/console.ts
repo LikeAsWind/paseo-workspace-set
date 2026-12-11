@@ -117,6 +117,8 @@ export const ConsoleChannelLinkSchema = z.object({ source: z.string(), url: z.st
 export type ConsoleChannelLink = z.infer<typeof ConsoleChannelLinkSchema>;
 
 export const ConsoleTicketRowSchema = ConsoleTicketSummarySchema.extend({
+  scopeLabel: z.string().optional(),
+  projectId: z.string().optional(),
   threads: z.array(z.object({
     key: z.string(),
     source: z.string(),

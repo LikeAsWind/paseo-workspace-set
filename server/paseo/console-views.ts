@@ -187,6 +187,8 @@ export function threadFacts(store: Store, thread: Thread): { key: string; source
   return { key: thread.key, source: thread.ref.source, title: threadTitle(store, thread), ...(url ? { url } : {}), facts };
 }
 export const ticketLine = (view: Snapshot, ticket: Ticket): ConsoleTicketRow => ({ ...ticketSummary(view, ticket),
+  scopeLabel: view.runtime.isControl ? "总协调器" : view.set.members.find(member => member.workspaceId === view.runtime.projectId)?.alias,
+  projectId: view.runtime.projectId,
   threads: view.threadsOf(ticket.id).map(thread => threadFacts(view.store, thread)) });
 export function threadTitle(store: Pick<Store, "read">, thread: Thread): string {
   const label = attribute(thread.meta.label);
@@ -278,13 +280,17 @@ export function basisFacts(basis: Ticket["mandate"]["basis"], rule: Snapshot["ru
   return { facts, legacy: authority !== undefined };
 }
 
-export function ticketList(host: ViewHost, stage: "open" | TicketStage["stage"], offset: number, limit: number) {
-  const view = snapshot(host);
-  const { store } = view;
+export function ticketList(hosts: ViewHost[], stage: "open" | TicketStage["stage"], offset: number, limit: number) {
   const shown = (ticket: Ticket) => stage === "open" ? liveTicket(ticket) : ticketStage(ticket).stage === stage;
-  const tickets = (stage === "ended" ? store.tickets.list() : store.tickets.open()).filter(shown).sort(newestFirst);
+  const tickets = hosts.flatMap(host => (stage === "ended" ? host.store.tickets.list() : host.store.tickets.open())
+    .filter(shown).map(ticket => ({ host, ticket }))).sort((a, b) => newestFirst(a.ticket, b.ticket));
   const result = page(tickets, offset, limit);
-  return { ...result, items: result.items.map(ticket => ticketRow(view, ticket)) };
+  const views = new Map<ViewHost, Snapshot>();
+  return { ...result, items: result.items.map(({ host, ticket }) => {
+    let view = views.get(host);
+    if (!view) { view = snapshot(host); views.set(host, view); }
+    return ticketRow(view, ticket);
+  }) };
 }
 export function ticketRow(view: Snapshot, ticket: Ticket): ConsoleTicketRow {
   const line = ticketLine(view, ticket);
