@@ -34,6 +34,7 @@ export const saveSetRpc = defineRpc({
   input: z.object({
     id: z.string().optional(),
     name: z.string().min(1),
+    coordinationWorkspaceName: z.string().trim().max(120).optional(),
     orchestratorWorkspaceId: z.string().min(1).optional(),
     orchestratorAgentId: z.string().trim().min(1).optional(),
     backgroundWorkers: z.boolean().default(true),

@@ -66,7 +66,7 @@ export default function contribute(server: PluginServerContext) {
     await push(await prepareProjectDirectory({ mode: "clone", ...input }, signal));
   });
 
-  server.handle(saveSetRpc, async ({ id, name, orchestratorWorkspaceId: requestedWorkspaceId, orchestratorAgentId, backgroundWorkers, maxConcurrentWorkers, members: inputMembers }, { paseo }) => serializeCoordinator(async () => {
+  server.handle(saveSetRpc, async ({ id, name, coordinationWorkspaceName, orchestratorWorkspaceId: requestedWorkspaceId, orchestratorAgentId, backgroundWorkers, maxConcurrentWorkers, members: inputMembers }, { paseo }) => serializeCoordinator(async () => {
     const previous = id ? (await readPluginState()).sets.find(set => set.id === id) : undefined;
     if (id && !previous) throw new Error("集合不存在");
     if (previous?.deletion) throw new Error("集合正在删除，请重试删除");
@@ -82,6 +82,9 @@ export default function contribute(server: PluginServerContext) {
       const existing = id ? state.sets.find((s) => s.id === id) : undefined;
       if (existing) {
         existing.name = name;
+        if (!existing.coordinationWorkspaceId && coordinationWorkspaceName !== undefined) {
+          existing.coordinationWorkspaceName = coordinationWorkspaceName || undefined;
+        }
         existing.orchestratorWorkspaceId = orchestratorWorkspaceId;
         existing.orchestratorAgentId = coordinator;
         existing.backgroundWorkers = backgroundWorkers;
@@ -113,6 +116,7 @@ export default function contribute(server: PluginServerContext) {
       const created = {
         id: setId,
         name,
+        coordinationWorkspaceName: coordinationWorkspaceName || undefined,
         orchestratorWorkspaceId,
         orchestratorAgentId: coordinator,
         ...(!coordinator ? { sessions: [], defaultSessionId: null, listenerSessionId: null } : {}),
@@ -154,7 +158,8 @@ export default function contribute(server: PluginServerContext) {
   server.handle(createSessionRpc, async ({ setId, name }, { paseo }) => serializeCoordinator(async () => {
     const set = (await readPluginState()).sets.find(set => set.id === setId);
     if (!set || set.deletion) throw new Error("集合不存在或正在删除");
-    const created = await createCoordinator(paseo, setId, set.name, { workspaceId: set.coordinationWorkspaceId, title: `${set.name} · ${name}` });
+    const created = await createCoordinator(paseo, setId, set.name, { workspaceId: set.coordinationWorkspaceId,
+      workspaceName: set.coordinationWorkspaceName, title: `${set.name} · ${name}` });
     await mutatePluginState(state => {
       const current = state.sets.find(item => item.id === setId)!;
       current.sessions = sessionsOf(current);

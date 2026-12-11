@@ -1,5 +1,5 @@
 import { afterEach, beforeAll, expect, it, vi } from "vitest";
-import { mkdtempSync, mkdirSync, realpathSync, rmSync } from "node:fs";
+import { mkdtempSync, mkdirSync, realpathSync, rmSync, writeFileSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, sep } from "node:path";
 
@@ -122,12 +122,66 @@ it("creates independent sessions in one visible native workspace", async () => {
   expect(restoredB.store.get("test:owner")).toBeUndefined();
 });
 
+it("names a new coordinator directory after its team and reuses the existing workspace", async () => {
+  const { save, create, input, workspaces, reused } = await boot();
+  const set = await save({ ...input, name: "Medicine Finder" });
+  await create(set.id, "First");
+
+  const path = join(directory, "plugin-data", "workspace-set", "coordinators", "medicine-finder");
+  expect(workspaces.create).toHaveBeenCalledWith(expect.objectContaining({
+    source: { kind: "directory", path }, agent: expect.objectContaining({ cwd: path }),
+  }));
+  reused.directory = path;
+  await save({ ...input, id: set.id, name: "New Team Name", orchestratorWorkspaceId: undefined });
+  await create(set.id, "Second");
+  expect(workspaces.create).toHaveBeenCalledOnce();
+  expect(reused.agents.create).toHaveBeenCalledWith(expect.objectContaining({ cwd: path }));
+});
+
+it("uses a predictable suffix only when the coordinator directory name is taken", async () => {
+  const { save, create, input, workspaces } = await boot();
+  const root = join(directory, "plugin-data", "workspace-set", "coordinators");
+  const occupied = join(root, "medicine-finder");
+  mkdirSync(occupied, { recursive: true });
+  const note = join(occupied, "keep.txt");
+  writeFileSync(note, "belongs to a different project");
+  const set = await save({ ...input, name: "Medicine Finder" });
+  await create(set.id);
+  expect(workspaces.create).toHaveBeenCalledWith(expect.objectContaining({
+    source: { kind: "directory", path: join(root, "medicine-finder-2") },
+  }));
+  expect(readFileSync(note, "utf8")).toBe("belongs to a different project");
+});
+
+it("uses the custom coordinator name saved before the first session", async () => {
+  const { save, create, input, workspaces, readPluginState } = await boot();
+  const set = await save({ ...input, name: "AI 找药助手", coordinationWorkspaceName: "Medicine Finder" });
+  expect((await readPluginState()).sets[0].coordinationWorkspaceName).toBe("Medicine Finder");
+  await create(set.id);
+  expect(workspaces.create).toHaveBeenCalledWith(expect.objectContaining({
+    title: "Medicine Finder", source: { kind: "directory", path: join(directory, "plugin-data", "workspace-set", "coordinators", "medicine-finder") },
+  }));
+});
+
+it("keeps Chinese characters in the default coordinator directory name", async () => {
+  const { save, create, input, workspaces } = await boot();
+  const set = await save({ ...input, name: "AI 找药助手" });
+  await create(set.id);
+  expect(workspaces.create).toHaveBeenCalledWith(expect.objectContaining({
+    source: { kind: "directory", path: join(directory, "plugin-data", "workspace-set", "coordinators", "ai-找药助手") },
+  }));
+});
+
 it("keeps the collection when no provider model is ready", async () => {
   const { save, create, input, providers, workspaces, readPluginState } = await boot();
   const set = await save(input); providers.waitForReady.mockResolvedValueOnce({ entries: [] });
   await expect(create(set.id)).rejects.toThrow("模型");
   expect(workspaces.create).not.toHaveBeenCalled();
   expect((await readPluginState()).sets[0].sessions).toEqual([]);
+  await create(set.id);
+  expect(workspaces.create).toHaveBeenCalledWith(expect.objectContaining({
+    source: { kind: "directory", path: join(directory, "plugin-data", "workspace-set", "coordinators", "test") },
+  }));
 });
 
 it("does not persist a session when native creation fails", async () => {

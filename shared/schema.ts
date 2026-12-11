@@ -91,6 +91,7 @@ export const WorkspaceSetSchema = z.object({
   orchestratorWorkspaceId: z.string(),
   orchestratorAgentId: z.string().nullable().default(null),
   coordinationWorkspaceId: z.string().optional(),
+  coordinationWorkspaceName: z.string().optional(),
   deletion: z.object({ requestedAt: z.string(), archiveCoordinator: z.boolean(), error: z.string().optional() }).optional(),
   sessions: z.array(CoordinationSessionSchema).optional(),
   listenerSessionId: z.string().nullable().optional(),

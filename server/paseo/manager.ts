@@ -96,7 +96,7 @@ async function ensureProjectRuntime(paseo: Paseo, setId: string, sessionId: stri
   const parent = await paseo.agents.ref(session.agentId || session.id).refresh();
   const provider = parent?.agent.model ? parent.agent.provider + "/" + parent.agent.model : undefined;
   const created = await createCoordinator(paseo, setId, set.name, { workspaceId: set.coordinationWorkspaceId,
-    sessionId, projectId, provider, title: "[" + session.name + "] " + member.alias + " · 项目协调器" });
+    workspaceName: set.coordinationWorkspaceName, sessionId, projectId, provider, title: "[" + session.name + "] " + member.alias + " · 项目协调器" });
   await mutatePluginState(state => {
     const current = state.sets.find(item => item.id === setId)!;
     current.sessions = sessionsOf(current);

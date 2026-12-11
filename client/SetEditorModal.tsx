@@ -24,6 +24,7 @@ interface SetEditorModalProps {
   onSave: (payload: {
     id?: string;
     name: string;
+    coordinationWorkspaceName?: string;
     backgroundWorkers: boolean;
     maxConcurrentWorkers: number;
     members: ProjectDraft[];
@@ -32,6 +33,7 @@ interface SetEditorModalProps {
 
 function EditorForm({ ui, initialSet, onOpenChange, onSave }: Omit<SetEditorModalProps, "open">) {
   const [name, setName] = useState(initialSet?.name ?? "");
+  const [workspaceName, setWorkspaceName] = useState(initialSet?.coordinationWorkspaceName ?? "");
   const [projects, setProjects] = useState<ProjectDraft[]>(() => (initialSet?.members ?? []).map(member => ({
     workspaceId: member.workspaceId, alias: member.alias, cwd: member.cwd, branch: member.branch,
     role: member.role, intentRule: member.intentRule, workerRule: member.workerRule,
@@ -69,6 +71,7 @@ function EditorForm({ ui, initialSet, onOpenChange, onSave }: Omit<SetEditorModa
     const saved = await action.run("save", () => onSave({
       id: initialSet?.id,
       name: name.trim(),
+      coordinationWorkspaceName: initialSet?.coordinationWorkspaceId ? undefined : workspaceName.trim(),
       backgroundWorkers,
       maxConcurrentWorkers: concurrency,
       members: projects.map(project => ({
@@ -97,6 +100,13 @@ function EditorForm({ ui, initialSet, onOpenChange, onSave }: Omit<SetEditorModa
               style={[ui.input, nameError ? { borderColor: ui.c.statusDanger } : null]} value={name} onChangeText={setName} />
             {nameError ? <Text accessibilityLiveRegion="polite" style={ui.error}>{nameError}</Text> : null}
           </View>
+
+          {!initialSet?.coordinationWorkspaceId ? <View style={{ gap: 6 }}>
+            <Text style={ui.label}>协调工作区名称（选填）</Text>
+            <TextInput accessibilityLabel="协调工作区名称" editable={!action.busy} maxLength={120}
+              placeholder="默认使用团队名称，也可填英文名" placeholderTextColor={ui.c.foregroundMuted}
+              style={ui.input} value={workspaceName} onChangeText={setWorkspaceName} />
+          </View> : null}
 
           <View style={{ gap: 8 }}>
             <View style={{ flexDirection: "row", flexWrap: "wrap", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
