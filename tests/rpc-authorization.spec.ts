@@ -31,8 +31,7 @@ it("immediately revokes cached tool access after membership and coordinator chan
   const paseo = { agents: { ref } } as any;
   const call = (name: string, input: unknown) => handlers.get(name)(input, { paseo });
   const members = ["web", "api"].map(workspaceId => ({ workspaceId, alias: workspaceId, cwd: directory, role: "shared" }));
-  const set = await call("workspace_set.set.save", { name: "Test", orchestratorWorkspaceId: "root", backgroundWorkers: true, members });
-  await call("workspace_set.orchestrator.bind", { setId: set.id, agentId: "old", workspaceId: "root" });
+  const set = await call("workspace_set.set.save", { name: "Test", orchestratorWorkspaceId: "root", orchestratorAgentId: "old", backgroundWorkers: true, members });
   const runtime = await runtimeFor(paseo, set.id);
   const tools = createOrchestratorTools(set.id, runtime);
   const dispatch = tools.find(tool => tool.name === "dispatch_to_workspace")!;

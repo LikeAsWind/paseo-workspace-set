@@ -40,6 +40,6 @@ export async function mutatePluginState<T>(mutator: (state: PluginState) => T): 
   });
 }
 export async function getSetById(setId: string): Promise<WorkspaceSet | undefined> {
-  return (await readPluginState()).sets.find(set => set.id === setId);
+  return (await readPluginState()).sets.find(set => set.id === setId && !set.deletion);
 }
 export function closeConfiguration(): void { store?.close(); store = undefined; }

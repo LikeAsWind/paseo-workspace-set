@@ -44,7 +44,7 @@ export function registerGithubRpc(server: PluginServerContext): void {
     if (!set) throw new Error("集合不存在");
     const runtime = await runtimeFor(paseo, setId);
     return set.members.map(member => {
-      const id = sourceId(member), health = runtime.health.all[id];
+      const id = sourceId(member), health = (runtime.sourceHealth ?? runtime.health.all)[id];
       const enabled = !!member.github?.enabled && member.wireEnabled && !member.manuallyStopped;
       return { workspaceId: member.workspaceId, sourceId: id, repository: member.github?.repository || "", login: member.github?.login || "", enabled,
         status: !enabled || runtime.paused() || !set.orchestratorAgentId ? "paused" : health?.state || "starting",

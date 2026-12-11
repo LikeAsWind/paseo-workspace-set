@@ -53,6 +53,45 @@ it("dispatches through official Tickets and Assignments, then sends follow-ups t
   expect(ref(worker.agentId).send).toHaveBeenCalledTimes(2);
 });
 
+it("passes the coordinator's full provider/model selection when launching a worker", async () => {
+  const { runtime, create, ref } = setup();
+  ref("router").refresh.mockResolvedValue({ agent: { provider: "codex", model: "default-model", status: "idle" } });
+  runtime.dispatch("web", "Task");
+  await runtime.idle();
+  expect(create.mock.calls[0][0].config.provider).toBe("codex/default-model");
+});
+
+it("allows two concurrent ticket workers in the same business workspace", async () => {
+  const { runtime, create } = setup(2);
+  const first = runtime.dispatch("web", "Implement frontend validation");
+  const second = runtime.dispatch("web", "Implement backend validation");
+  await runtime.idle();
+  expect(create).toHaveBeenCalledTimes(2);
+  expect(runtime.worker(first.ticketId)!.agentId).not.toBe(runtime.worker(second.ticketId)!.agentId);
+  expect(runtime.worker(first.ticketId)!.directory).not.toBe(runtime.worker(second.ticketId)!.directory);
+});
+
+it("uses the first sentence as the fallback title and keeps the complete assignment text", async () => {
+  const { runtime, create } = setup();
+  const text = "\n\n修复订单分页。保留全部筛选条件，并验证边界。\n这里是后续说明";
+  const { ticketId, triggerId } = runtime.dispatch("web", text);
+  await runtime.idle();
+  expect(runtime.store.tickets.get(ticketId)!.title).toBe("修复订单分页");
+  expect(runtime.store.triggers.get(triggerId)!.text).toBe(text);
+  expect(runtime.store.tickets.get(ticketId)!.mandate.scope).toBe(text);
+  expect(create.mock.calls[0][0].title).toBe("[web] 修复订单分页");
+});
+
+it("prefers a supplied short title and truncates fallback titles without breaking Unicode", async () => {
+  const { runtime, create } = setup(2);
+  const first = runtime.dispatch("web", "Investigate this long request. More details follow.", undefined, undefined, "新增订单分页接口");
+  const second = runtime.dispatch("api", "😀".repeat(40));
+  await runtime.idle();
+  expect(runtime.store.tickets.get(first.ticketId)!.title).toBe("新增订单分页接口");
+  expect(runtime.store.tickets.get(second.ticketId)!.title).toBe("😀".repeat(31) + "…");
+  expect(create.mock.calls.map(([options]) => options.title)).toContain("[web] 新增订单分页接口");
+});
+
 it("keeps excess assignments queued and releases a slot after a turn", async () => {
   const { runtime, create } = setup();
   const first = runtime.dispatch("web", "Task A");

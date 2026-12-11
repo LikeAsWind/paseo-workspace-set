@@ -1,38 +1,79 @@
-import type { PluginServerContext } from "@getpaseo/plugin/server";
+import type { PluginHandlerContext, PluginServerContext } from "@getpaseo/plugin/server";
+import { randomUUID } from "node:crypto";
 import { registerOrchestrationHooks } from "./server/hooks";
 import { mutatePluginState, readPluginState } from "./server/store";
 import {
   bindOrchestratorRpc,
+  unbindOrchestratorRpc,
+  deleteSetInfoRpc,
+  deleteSetRpc,
   listStateRpc,
   pauseSetWorkersRpc,
   resolveAttentionRpc,
   saveSetRpc,
   setActiveSetRpc,
   syncSetContractsRpc,
+  createSessionRpc,
+  setListenerSessionRpc,
   toggleWireRpc,
   upsertContractRpc,
 } from "./shared/rpc";
-import { currentState, runtimeFor, closeRuntimes } from "./server/paseo/manager";
+import { currentState, eventBusFor, runtimeFor, closeRuntimes, scopedRuntimes, collectionDeleteInfo, deleteCollection } from "./server/paseo/manager";
 import { registerGithubRpc } from "./server/paseo/github-rpc";
 import { ROLE_DEFAULT_RULES } from "./shared/schema";
+import { createCoordinator } from "./server/paseo/coordinator";
+import { selectedSession, sessionsOf, sessionView } from "./shared/sessions";
+
+async function attachCoordinator(paseo: PluginHandlerContext["paseo"], setId: string, agentId: string, workspaceId: string, sessionId?: string): Promise<void> {
+  const ref = paseo.agents.ref(agentId);
+  const snapshot = await ref.refresh();
+  if (!snapshot || snapshot.agent.workspaceId !== workspaceId) throw new Error("协调者不属于指定工作区");
+  if (snapshot.agent.metadata?.["workspace-set/role"] === "worker") throw new Error("执行任务的 Worker 不能绑定为协调者，请选择其他会话");
+  const state = await readPluginState();
+  if (state.sets.some(set => sessionsOf(set).some(session =>
+    ((session.agentId || session.id) === agentId && (set.id !== setId || (!!sessionId && session.id !== sessionId))) || Object.values(session.projects).includes(agentId)))) throw new Error("该会话已绑定为其他集合或会话的协调者");
+  await ref.setMetadata({ "workspace-set/role": "orchestrator", "workspace-set.setId": setId });
+}
 
 export default function contribute(server: PluginServerContext) {
   const unbindHooks = registerOrchestrationHooks(server);
   registerGithubRpc(server);
+  // Host metadata and collection persistence must agree even when two clients bind at once.
+  let coordinatorWork = Promise.resolve();
+  const serializeCoordinator = <T>(work: () => Promise<T>): Promise<T> => {
+    const result = coordinatorWork.then(work);
+    coordinatorWork = result.then(() => {}, () => {});
+    return result;
+  };
 
-  server.handle(listStateRpc, async (_input, { paseo }) => currentState(paseo));
+  server.handle(deleteSetInfoRpc, ({ setId }, { paseo }) => collectionDeleteInfo(paseo, setId));
+  server.handle(deleteSetRpc, ({ setId, archiveCoordinator }, { paseo }) => serializeCoordinator(() => deleteCollection(paseo, setId, archiveCoordinator)));
 
-  server.handle(saveSetRpc, async ({ id, name, orchestratorWorkspaceId, backgroundWorkers, members }, { paseo }) => {
+  server.handle(listStateRpc, async (input, { paseo }) => currentState(paseo, input));
+
+  server.handle(saveSetRpc, async ({ id, name, orchestratorWorkspaceId: requestedWorkspaceId, orchestratorAgentId, backgroundWorkers, maxConcurrentWorkers, members }, { paseo }) => serializeCoordinator(async () => {
+    const previous = id ? (await readPluginState()).sets.find(set => set.id === id) : undefined;
+    if (id && !previous) throw new Error("集合不存在");
+    if (previous?.deletion) throw new Error("集合正在删除，请重试删除");
+    let coordinator = orchestratorAgentId?.trim() || previous?.orchestratorAgentId || null;
+    let orchestratorWorkspaceId = requestedWorkspaceId || previous?.orchestratorWorkspaceId;
+    const setId = previous?.id ?? `set-${randomUUID()}`;
+    if (coordinator && !orchestratorWorkspaceId) throw new Error("请选择协调者工作区");
+    orchestratorWorkspaceId ||= "";
+    const bindingChanged = !!coordinator && (!previous || coordinator !== previous.orchestratorAgentId || orchestratorWorkspaceId !== previous.orchestratorWorkspaceId);
+    if (bindingChanged) await attachCoordinator(paseo, setId, coordinator!, orchestratorWorkspaceId);
     const updated = await mutatePluginState((state) => {
       const existing = id ? state.sets.find((s) => s.id === id) : undefined;
       if (existing) {
         existing.name = name;
         existing.orchestratorWorkspaceId = orchestratorWorkspaceId;
+        existing.orchestratorAgentId = coordinator;
         existing.backgroundWorkers = backgroundWorkers;
+        if (maxConcurrentWorkers !== undefined) existing.maxConcurrentWorkers = maxConcurrentWorkers;
         existing.members = members.map((m) => {
           const prev = existing.members.find((x) => x.workspaceId === m.workspaceId);
           return prev
-            ? { ...prev, role: m.role, alias: m.alias, cwd: m.cwd, branch: m.branch, intentRule: m.intentRule || prev.intentRule }
+            ? { ...prev, role: m.role, alias: m.alias, cwd: m.cwd, branch: m.branch, intentRule: m.intentRule || prev.intentRule, workerRule: m.workerRule !== undefined ? m.workerRule : prev.workerRule }
             : {
                 workspaceId: m.workspaceId,
                 alias: m.alias,
@@ -40,6 +81,7 @@ export default function contribute(server: PluginServerContext) {
                 branch: m.branch,
                 role: m.role,
                 intentRule: m.intentRule || ROLE_DEFAULT_RULES[m.role],
+                workerRule: m.workerRule ?? "",
                 wireEnabled: true,
                 manuallyStopped: false,
                 workerAgentId: null,
@@ -53,12 +95,13 @@ export default function contribute(server: PluginServerContext) {
       }
 
       const created = {
-        id: `set-${Date.now()}`,
+        id: setId,
         name,
         orchestratorWorkspaceId,
-        orchestratorAgentId: null,
+        orchestratorAgentId: coordinator,
+        ...(!coordinator ? { sessions: [], defaultSessionId: null, listenerSessionId: null } : {}),
         backgroundWorkers,
-        maxConcurrentWorkers: 4,
+        maxConcurrentWorkers: maxConcurrentWorkers ?? 4,
         members: members.map((m) => ({
           workspaceId: m.workspaceId,
           alias: m.alias,
@@ -66,6 +109,7 @@ export default function contribute(server: PluginServerContext) {
           branch: m.branch,
           role: m.role,
           intentRule: m.intentRule || ROLE_DEFAULT_RULES[m.role],
+          workerRule: m.workerRule ?? "",
           wireEnabled: true,
           manuallyStopped: false,
           workerAgentId: null,
@@ -80,9 +124,47 @@ export default function contribute(server: PluginServerContext) {
       state.activeSetId = created.id;
       return created;
     });
-    const runtime = await runtimeFor(paseo, updated.id);
-    await runtime.idle();
-    return runtime.project(updated);
+    if (!sessionsOf(updated).length) return updated;
+    try {
+      const runtime = await runtimeFor(paseo, updated.id, "panel");
+      if (bindingChanged) await paseo.agents.ref(coordinator!).reload();
+      await runtime.idle();
+      return runtime.project(updated);
+    } catch (error) {
+      return { ...updated, warning: "集合已保存，协调者暂未完成加载，请在其会话中重新加载：" + String(error) };
+    }
+  }));
+
+  server.handle(createSessionRpc, async ({ setId, name }, { paseo }) => serializeCoordinator(async () => {
+    const set = (await readPluginState()).sets.find(set => set.id === setId);
+    if (!set || set.deletion) throw new Error("集合不存在或正在删除");
+    const created = await createCoordinator(paseo, setId, set.name, { workspaceId: set.coordinationWorkspaceId, title: `${set.name} · ${name}` });
+    await mutatePluginState(state => {
+      const current = state.sets.find(item => item.id === setId)!;
+      current.sessions = sessionsOf(current);
+      current.sessions.push({ id: created.agentId, agentId: created.agentId, workspaceId: created.workspaceId, name, createdAt: new Date().toISOString(),
+        mode: current.members.length > 1 ? "collection" : "single", workspaceIds: current.members.map(member => member.workspaceId), projects: {} });
+      current.coordinationWorkspaceId = created.workspaceId;
+      if (!current.defaultSessionId && !current.orchestratorAgentId) {
+        current.defaultSessionId = created.agentId; current.orchestratorAgentId = created.agentId; current.orchestratorWorkspaceId = created.workspaceId;
+      }
+      state.activeSetId = setId;
+    });
+    let warning: string | undefined;
+    try { await runtimeFor(paseo, setId, undefined, created.agentId); await paseo.agents.ref(created.agentId).reload(); }
+    catch (error) { warning = "会话已保存，协调者加载失败，请在会话中重新加载：" + String(error); }
+    const updated = (await readPluginState()).sets.find(item => item.id === setId)!;
+    return { ...sessionView(updated, created.agentId), ...(warning ? { warning } : {}) };
+  }));
+  server.handle(setListenerSessionRpc, async ({ setId, sessionId }, { paseo }) => {
+    const updated = await mutatePluginState(state => {
+      const set = state.sets.find(item => item.id === setId);
+      if (!set || set.deletion || (sessionId && !selectedSession(set, sessionId))) throw new Error("协调会话不属于当前集合");
+      set.listenerSessionId = sessionId;
+      return set;
+    });
+    await runtimeFor(paseo, setId);
+    return sessionView(updated, sessionId || undefined);
   });
 
   server.handle(setActiveSetRpc, async ({ setId }) => {
@@ -94,12 +176,12 @@ export default function contribute(server: PluginServerContext) {
 
   server.handle(toggleWireRpc, async ({ setId, workspaceId, enabled }, { paseo }) => {
     const runtime = await runtimeFor(paseo, setId);
-    if (!enabled) for (const ticket of runtime.store.tickets.open()) {
-      if (runtime.store.triggers.get(ticket.origin.triggerId)?.meta.workspaceId === workspaceId) runtime.stop(ticket.id);
+    if (!enabled) for (const scoped of (await Promise.all(sessionsOf((await readPluginState()).sets.find(set => set.id === setId)!).map(session => scopedRuntimes(paseo, setId, session.id)))).flat()) for (const ticket of scoped.store.tickets.open()) {
+      if (scoped.store.triggers.get(ticket.origin.triggerId)?.meta.workspaceId === workspaceId) scoped.stop(ticket.id);
     }
     const updated = await mutatePluginState((state) => {
       const set = state.sets.find((s) => s.id === setId);
-      if (!set) throw new Error(`Set ${setId} not found`);
+      if (!set || set.deletion) throw new Error(`Set ${setId} not found or deleting`);
       const member = set.members.find((m) => m.workspaceId === workspaceId);
       if (member) {
         member.wireEnabled = enabled;
@@ -109,16 +191,25 @@ export default function contribute(server: PluginServerContext) {
       }
       return set;
     });
-    runtime.update(updated);
+    await runtimeFor(paseo, setId);
     if (enabled) runtime.pause(false);
     await runtime.idle();
+    (await eventBusFor(paseo, setId)).emit({
+      eventType: "wire.toggled",
+      source: updated.orchestratorAgentId || setId,
+      target: workspaceId,
+      flowKind: "control",
+      status: enabled ? "ok" : "warning",
+      summary: `${enabled ? "接通" : "断开"}工作区连线：${updated.members.find(m => m.workspaceId === workspaceId)?.alias || workspaceId}`,
+      payload: { workspaceId, enabled },
+    });
     return runtime.project(updated);
   });
 
   server.handle(upsertContractRpc, async ({ setId, key, body, updatedBy }) => {
     return mutatePluginState((state) => {
       const set = state.sets.find((s) => s.id === setId);
-      if (!set) throw new Error(`Set ${setId} not found`);
+      if (!set || set.deletion) throw new Error(`Set ${setId} not found or deleting`);
       const now = new Date().toISOString();
       const existing = set.contracts.find((c) => c.key === key);
       if (existing) {
@@ -132,10 +223,11 @@ export default function contribute(server: PluginServerContext) {
     });
   });
 
-  server.handle(resolveAttentionRpc, async ({ setId, attentionId, decision, message }, { paseo }) => {
+  server.handle(resolveAttentionRpc, async ({ setId, sessionId, attentionId, decision, message }, { paseo }) => {
     const state = await readPluginState(), set = state.sets.find(item => item.id === setId);
     const attention = set?.attentions.find(item => item.id === attentionId);
-    if (!attention || attention.status !== "pending") throw new Error("审批项不存在或已处理");
+    const runtimes = await scopedRuntimes(paseo, setId, sessionId);
+    if (!attention || attention.status !== "pending" || !runtimes.some(runtime => runtime.store.tickets.list().some(ticket => runtime.worker(ticket.id)?.agentId === attention.agentId))) throw new Error("审批项不存在、已处理或不属于当前会话");
     await paseo.agents.ref(attention.agentId).respondToPermission({ requestId: attention.requestId,
       response: decision === "allow" ? { behavior: "allow" } : { behavior: "deny", message: message || "人工拒绝" } });
     return mutatePluginState(current => {
@@ -145,47 +237,48 @@ export default function contribute(server: PluginServerContext) {
     });
   });
 
-  server.handle(bindOrchestratorRpc, async ({ setId, agentId, workspaceId }, { paseo }) => {
-    const snapshot = await paseo.agents.ref(agentId).refresh();
-    if (!snapshot || snapshot.agent.workspaceId !== workspaceId) throw new Error("协调者不属于指定工作区");
-    await paseo.agents
-      .ref(agentId)
-      .setMetadata({ "workspace-set/role": "orchestrator", "workspace-set.setId": setId });
+  server.handle(bindOrchestratorRpc, async ({ setId, sessionId, agentId, workspaceId }, { paseo }) => serializeCoordinator(async () => {
+    const currentSet = (await readPluginState()).sets.find(set => set.id === setId);
+    if (!currentSet || currentSet.deletion) throw new Error("集合不存在或正在删除");
+    sessionId ||= selectedSession(currentSet)?.id;
+    await attachCoordinator(paseo, setId, agentId, workspaceId, sessionId);
 
     const updated = await mutatePluginState((state) => {
       const set = state.sets.find((s) => s.id === setId);
-      if (!set) throw new Error(`Set ${setId} not found`);
-      set.orchestratorAgentId = agentId;
-      set.orchestratorWorkspaceId = workspaceId;
+      if (!set || set.deletion) throw new Error(`Set ${setId} not found or deleting`);
+      if (sessionId) {
+        set.sessions = sessionsOf(set);
+        const session = selectedSession(set, sessionId);
+        if (!session) throw new Error("协调会话不存在");
+        session.agentId = agentId; session.workspaceId = workspaceId;
+        if ((set.defaultSessionId || set.orchestratorAgentId) === sessionId) { set.defaultSessionId = sessionId; set.orchestratorAgentId = agentId; set.orchestratorWorkspaceId = workspaceId; }
+      } else { set.orchestratorAgentId = agentId; set.orchestratorWorkspaceId = workspaceId; }
       return set;
     });
-    const runtime = await runtimeFor(paseo, updated.id);
+    if (sessionId) await paseo.agents.ref(agentId).setMetadata({ "workspace-set.sessionId": sessionId });
+    const runtime = await runtimeFor(paseo, updated.id, undefined, sessionId);
     await paseo.agents.ref(agentId).reload();
     await runtime.idle();
     return runtime.project(updated);
+  }));
+
+  server.handle(pauseSetWorkersRpc, async ({ setId, sessionId }, { paseo }) => {
+    const runtimes = await scopedRuntimes(paseo, setId, sessionId);
+    for (const runtime of runtimes) { runtime.pause(true); for (const ticket of runtime.store.tickets.open()) runtime.stop(ticket.id); }
+    const runtime = runtimes[0];
+    await Promise.all(runtimes.map(runtime => runtime.idle()));
+    return runtime.project(sessionView((await readPluginState()).sets.find(set => set.id === setId)!, sessionId));
+
   });
 
-  server.handle(pauseSetWorkersRpc, async ({ setId }, { paseo }) => {
-    const runtime = await runtimeFor(paseo, setId);
-    runtime.pause(true);
-    for (const ticket of runtime.store.tickets.open()) runtime.stop(ticket.id);
-    const set = await mutatePluginState(state => {
-      const set = state.sets.find(item => item.id === setId)!;
-      for (const member of set.members) member.manuallyStopped = true;
-      return set;
-    });
-    runtime.update(set);
-    await runtime.idle();
-    return runtime.project(set);
-  });
-
-  server.handle(syncSetContractsRpc, async ({ setId }, { paseo }) => {
+  server.handle(syncSetContractsRpc, async ({ setId, sessionId }, { paseo }) => {
     const state = await readPluginState();
     const set = state.sets.find((s) => s.id === setId);
     if (!set) throw new Error(`Set ${setId} not found`);
-    const runtime = await runtimeFor(paseo, setId);
+    const runtimes = await scopedRuntimes(paseo, setId, sessionId);
     const summary = set.contracts.map(contract => contract.key + ":\n" + contract.body).join("\n");
     const workers = new Set<string>();
+    for (const runtime of runtimes) {
     for (const ticket of runtime.store.tickets.open()) {
       const workspaceId = runtime.store.triggers.get(ticket.origin.triggerId)?.meta.workspaceId;
       if (!set.members.some(member => member.workspaceId === workspaceId && member.wireEnabled && !member.manuallyStopped)) continue;
@@ -193,6 +286,7 @@ export default function contribute(server: PluginServerContext) {
       workers.add(String(workspaceId));
     }
     runtime.passes.request();
+    }
     const notified = workers.size;
     return { notifiedWorkers: notified };
   });

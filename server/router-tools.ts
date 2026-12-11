@@ -2,6 +2,8 @@
 import { defineAgentTool, type AgentToolDefinition } from "@getpaseo/plugin/server";
 import { z } from "zod";
 import type { PaseoRuntime } from "./paseo/runtime";
+import { runtimeFor } from "./paseo/manager";
+import type { SessionHierarchy } from "./paseo/hierarchy";
 import { mutatePluginState } from "./store";
 import { replyTool } from "./superagent/tools/reply.ts";
 import { readGithub, githubThreadContext } from "./superagent/sources/github-read.ts";
@@ -49,7 +51,10 @@ export async function readResource(runtime: PaseoRuntime, resource: string, offs
 
 function wrap(setId: string, definition: Tool, runtime: PaseoRuntime, ticketId?: string, assignmentId?: string): AgentToolDefinition {
   return defineAgentTool({ name: definition.name, description: definition.description, input: definition.schema,
-    async execute(input, { agent, signal }) {
+    async execute(input, { agent, signal, paseo }) {
+      if (paseo) await runtimeFor(paseo, setId, undefined, runtime.sessionId, runtime.projectId);
+      if (!ticketId && paseo && !agent.metadata?.["workspace-set.sessionId"]) { const current = await runtimeFor(paseo, setId); if (current.coordinatorAgentId !== agent.id) throw new Error("Agent 不在当前授权范围内"); }
+      if (runtime.coordinatorAgentId && !ticketId && runtime.coordinatorAgentId !== agent.id) throw new Error("协调者不属于当前会话");
       const binding = ticketId ? runtime.worker(ticketId) : undefined;
       if (ticketId ? binding?.agentId !== agent.id || binding.assignmentId !== assignmentId
         || runtime.store.tickets.get(ticketId)?.ended || runtime.store.tickets.get(ticketId)?.assignments.at(-1)?.id !== assignmentId
@@ -62,6 +67,19 @@ function wrap(setId: string, definition: Tool, runtime: PaseoRuntime, ticketId?:
         if (args.thread.startsWith("github:") && github) args.thread = github.id + args.thread.slice(6);
         const allowed = args.thread.startsWith("paseo:" + origin.meta.workspaceId + ":") || (!!github && args.thread.startsWith(github.id + ":"));
         if (!allowed) throw new Error("禁止订阅其他仓库或工作区的讨论");
+      }
+      if (definition.name === "orchestrator_route") {
+        for (const item of (input as { decisions?: { kind: string; trigger_id: string }[] }).decisions ?? []) {
+          if (["accept", "attach"].includes(item.kind)) {
+            const trigger = runtime.store.triggers.get(item.trigger_id);
+            if (trigger && (!runtime.allowedWorkspace(String(trigger.meta.workspaceId)) || !runtime.parentAllowed(trigger.meta))) throw new Error("项目已停用或总任务已结束");
+          }
+        }
+      }
+      if (ticketId) {
+        const ticket = runtime.store.tickets.get(ticketId)!;
+        const trigger = runtime.store.triggers.get(ticket.origin.triggerId)!;
+        if (!runtime.allowedWorkspace(String(trigger.meta.workspaceId)) || !runtime.parentAllowed(trigger.meta)) throw new Error("项目已停用或总任务已结束");
       }
       const result = await definition.execute(input, signal);
       runtime.passes.request();
@@ -80,11 +98,12 @@ export function createWorkerTools(setId: string, runtime: PaseoRuntime, ticketId
   }, ticket).map(tool => wrap(setId, tool, runtime, ticketId, assignmentId));
 }
 
-export function createOrchestratorTools(setId: string, runtime: PaseoRuntime): AgentToolDefinition[] {
+export function createOrchestratorTools(setId: string, runtime: PaseoRuntime, hierarchy?: () => Promise<SessionHierarchy>): AgentToolDefinition[] {
   const native = routeTool({ checkAttach: (ticketId, triggerId) => {
     const ticket = runtime.store.tickets.get(ticketId), trigger = runtime.store.triggers.get(triggerId);
     if (!ticket || !trigger) return undefined;
     const origin = runtime.store.triggers.get(ticket.origin.triggerId)!;
+    if (runtime.projectId && origin.meta.parentTicketId !== trigger.meta.parentTicketId) return "禁止关联不同总任务的委派";
     if (origin.meta.workspaceId !== trigger.meta.workspaceId || origin.meta.cwd !== trigger.meta.cwd) return "禁止将其他仓库或工作区的讨论关联到当前 Ticket";
     if (trigger.source.startsWith("github-") && runtime.github.forTicket(ticket)?.id !== trigger.source) return "GitHub 讨论不属于此 Ticket 的仓库绑定";
     if (runtime.store.triggers.disposition(triggerId)?.filtered) return "来源已被过滤，不能关联此消息";
@@ -96,9 +115,9 @@ export function createOrchestratorTools(setId: string, runtime: PaseoRuntime): A
     schema: z.object({ resource: z.string(), offset: z.number().int().min(0).default(0), limit: z.number().int().min(1).max(8000).optional() }),
     execute: async args => readResource(runtime, args.resource, args.offset, args.limit),
   }), tool({
-    name: "dispatch_to_workspace", description: "向授权工作区提交明确任务，由官方 Engine 创建 Ticket 并排队执行。追问复用 threadId；重试同一消息复用 requestId。",
-    schema: z.object({ targetWorkspaceId: z.string().min(1), taskPrompt: z.string().min(1), threadId: z.string().optional(), requestId: z.string().optional() }),
-    execute: async args => runtime.dispatch(args.targetWorkspaceId, args.taskPrompt, args.threadId, args.requestId),
+    name: "dispatch_to_workspace", description: "向授权工作区提交明确任务，由官方 Engine 创建 Ticket 并排队执行。请用 title 提供概括工作目标的简短任务名，不要照抄开场白；Worker 会话自动加项目别名前缀。追问复用 threadId；重试同一消息复用 requestId。",
+    schema: z.object({ targetWorkspaceId: z.string().min(1), taskPrompt: z.string().min(1), title: z.string().optional().describe("建议 10–20 字的任务名，例如：新增订单分页接口。省略时从任务首句提取，最多 32 字。"), parent_ticket_id: z.string().optional().describe("项目协调器拆分子工单时必须填写原总任务 ID"), threadId: z.string().optional(), requestId: z.string().optional() }),
+    execute: async args => { if (runtime.projectId && !args.parent_ticket_id) throw new Error("项目任务必须指定总任务 ID"); return runtime.dispatch(args.targetWorkspaceId, args.taskPrompt, args.threadId, args.requestId, args.title, args.parent_ticket_id); },
   }), tool({
     name: "orchestrator_ticket_retry", description: "按人工要求重试阻塞或失败的 Ticket。", schema: z.object({ ticket_id: z.string() }),
     execute: async args => runtime.engine.retryTicket(args.ticket_id),
@@ -123,6 +142,27 @@ export function createOrchestratorTools(setId: string, runtime: PaseoRuntime): A
       else set.contracts.push({ id: crypto.randomUUID(), key, body, updatedAt: now, updatedBy: "Superagent" });
       return { saved: true };
     }),
+  }), tool({
+    name: "update_member_worker_rule", description: "仅在用户明确要求或确认 [Rule Drift] 后，更新指定工作区成员的项目执行规范（workerRule）。",
+    schema: z.object({ targetWorkspaceId: z.string().min(1), workerRule: z.string() }),
+    execute: async ({ targetWorkspaceId, workerRule }) => mutatePluginState(state => {
+      const set = state.sets.find(item => item.id === setId)!;
+      const member = set.members.find(item => item.workspaceId === targetWorkspaceId);
+      if (!member || !runtime.allowedWorkspace(targetWorkspaceId)) throw new Error(`Member ${targetWorkspaceId} not authorized`);
+      member.workerRule = workerRule;
+      return { saved: true, workspaceId: member.workspaceId, alias: member.alias };
+    }),
   })];
+  if (runtime.isControl) tools.push(tool({
+    name: "collection_delegate", description: "将总任务拆分给项目协调器评估；项目协调器自行创建多个 Ticket Worker。同一委派重试复用 request_id。",
+    schema: z.object({ parent_ticket_id: z.string(), workspace_id: z.string(), text: z.string().min(1), request_id: z.string().optional() }),
+    execute: async args => (await hierarchy!()).delegate(args.parent_ticket_id, args.workspace_id, args.text, args.request_id),
+  }), tool({
+    name: "collection_status", description: "读取总任务的全部项目委派、子工单及结果。", schema: z.object({ parent_ticket_id: z.string() }),
+    execute: async args => (await hierarchy!()).status(args.parent_ticket_id),
+  }), tool({
+    name: "collection_finish", description: "所有项目委派验证完成后结束总任务；未完成时拒绝结束。", schema: z.object({ parent_ticket_id: z.string(), summary: z.string().min(1) }),
+    execute: async args => (await hierarchy!()).finish(args.parent_ticket_id, args.summary),
+  }));
   return tools.map(tool => wrap(setId, tool, runtime));
 }

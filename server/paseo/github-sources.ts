@@ -4,6 +4,7 @@ import { Commands } from "../superagent/infra/commands.ts";
 import { githubKind } from "../superagent/sources/github.ts";
 import { sendGithub } from "../superagent/sources/github-channel.ts";
 import { RepositorySource, sourceId, type GithubHost } from "./github-source";
+import { RepositoryLabelsSchema } from "./management";
 
 export type GithubCommandFactory = (member: WorkspaceMember, signal: AbortSignal) => Commands;
 export const githubPolicies = (set: WorkspaceSet) => Object.fromEntries(set.members.filter(member => member.github?.enabled && member.github.login)
@@ -36,8 +37,18 @@ export class GithubSources {
     }
   }
   get(id: string): RepositorySource | undefined { return this.sources.get(id)?.source; }
+  async refreshLabels(id: string) {
+    const source = this.get(id);
+    if (!source) throw new Error("GitHub 来源未启用");
+    await source.context.beforePoll?.();
+    const pages = await source.commands.gh<unknown>(["api", `repos/${source.member.github!.repository}/labels?per_page=100`, "--paginate", "--slurp"]);
+    const labels = RepositoryLabelsSchema.parse(Array.isArray(pages) ? pages.flat() : pages);
+    if (this.get(id) !== source) throw new Error("GitHub 来源已变更，请重试");
+    this.host.store.set(`paseo:github-labels:${id}`, labels);
+    return labels;
+  }
   forTicket(ticket: Ticket): RepositorySource | undefined {
-    const origin = this.host.store.triggers.get(ticket.origin.triggerId);
+    const origin = (this.host.records ?? this.host.store).triggers.get(ticket.origin.triggerId);
     if (!origin) return undefined;
     if (origin.source.startsWith("github-")) return this.get(origin.source);
     return [...this.sources.values()].find(entry => entry.source.member.workspaceId === origin.meta.workspaceId && entry.source.member.cwd === origin.meta.cwd)?.source;

@@ -7,7 +7,7 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import type { WorkspaceSet } from "../../shared/schema";
 import { Engine, key, followupOwners, latestAssignment, latestReport, liveTicket, runningAssignment, ticketStage, waitsForPerson,
-  type Ticket, type Trigger, type WorkerReport } from "../superagent/core/index.ts";
+  type Ticket, type Trigger, type WorkerReport, type OutboundMessage } from "../superagent/core/index.ts";
 import { Store } from "../superagent/app/store.ts";
 import { Effects, Later } from "../superagent/app/effects.ts";
 import { Passes } from "../superagent/app/passes.ts";
@@ -20,13 +20,28 @@ import { reportRelay } from "../superagent/app/report-relay.ts";
 import { GithubSources, githubPolicies, type GithubCommandFactory } from "./github-sources";
 import { workspaceRepository } from "./github-config";
 import { sourceId } from "./github-source";
+import { recordSettings, settingsRevision } from "./management";
+import { policyEffects, type Settings, type SettingsOrigin } from "../superagent/policy.ts";
+import type { RuntimeEventBus } from "./event-bus";
 
 type Paseo = PluginHandlerContext["paseo"];
 export interface WorkerBinding { agentId: string; assignmentId: string; directory: string }
 interface Options {
+  eventBus?: RuntimeEventBus;
   set: WorkspaceSet;
   paseo: Paseo;
   directory: string;
+  settingsOrigin?: SettingsOrigin;
+  sessionId?: string;
+  projectId?: string;
+  control?: boolean;
+  requesterAgentId?: string;
+  slots?: WorkerSlots;
+  deferStart?: boolean;
+  github?: GithubSources;
+  workerLimit?: () => number;
+  sourceHealth?: () => HealthBoard["all"];
+  parentActive?: (ticketId: string) => boolean;
   githubCommands?: GithubCommandFactory;
   prepareWorkspace?: (ticket: Ticket, member: WorkspaceSet["members"][number]) => Promise<string>;
 }
@@ -42,6 +57,9 @@ export class PaseoRuntime {
   readonly passes: Passes;
   readonly health = new HealthBoard();
   readonly github: GithubSources;
+  private readonly outbox: Outbox;
+  private started = false;
+  onParentStop?: (ticketId: string) => void | Promise<void>;
   private readonly githubHealth = new Map<string, ReturnType<HealthBoard["claim"]>>();
   private readonly lifetime = new AbortController();
   private readonly busy = new Set<string>();
@@ -56,19 +74,20 @@ export class PaseoRuntime {
   constructor(private readonly options: Options) {
     mkdirSync(options.directory, { recursive: true });
     this.store = new Store(join(options.directory, "superagent.sqlite"), error => console.error(error));
-    this.configure();
+    this.configure(options.settingsOrigin);
     this.effects = new Effects(this.store, this.health);
-    this.slots = new WorkerSlots(() => [...this.busy], () => this.options.set.maxConcurrentWorkers);
+    this.slots = options.slots ?? new WorkerSlots(() => [...this.busy], () => this.options.set.maxConcurrentWorkers);
     const scope = { scope: ({ source, meta }: { source: string; meta: Record<string, unknown> }) =>
       source.startsWith("github-") ? (this.github?.scope({ source, meta }) || { listened: false as const, reason: "source_starting" }) : source === "paseo" && this.options.set.members.some(member => member.workspaceId === meta.workspaceId && member.wireEnabled && !member.manuallyStopped)
         ? { listened: true as const, observed: false } : { listened: false as const, reason: "workspace_not_enabled" } };
-    const outbox = new Outbox({ store: this.store, effects: this.effects, commands: undefined,
+    const outbox = this.outbox = new Outbox({ store: this.store, effects: this.effects, commands: undefined,
       paused: () => this.paused(), sources: {
         instance: source => source === "paseo" ? { enabled: true } : this.github?.instance(source),
-        channelAllowed: channel => channel.source === "paseo" ? channel.address.agentId === this.options.set.orchestratorAgentId : !!this.github?.channelAllowed(channel),
+        channelAllowed: channel => channel.source === "paseo" ? [this.coordinatorAgentId, options.requesterAgentId, this.sessionId].includes(channel.address.agentId) : !!this.github?.channelAllowed(channel),
         send: async message => {
           if (message.channel.source !== "paseo") return this.github.send(message);
-          await this.options.paseo.agents.ref(message.channel.address.agentId).send(message.text, { messageId: message.id, activeTurnBehavior: "steer" });
+          const target = message.channel.address.agentId === this.sessionId ? (this.options.requesterAgentId || this.coordinatorAgentId)! : message.channel.address.agentId;
+          await this.options.paseo.agents.ref(target).send(message.text, { messageId: message.id, activeTurnBehavior: "steer" });
           return "sent";
         },
       } });
@@ -98,13 +117,14 @@ export class PaseoRuntime {
       } }),
     });
     this.effects.handle("launch", payload => this.launch(payload.ticketId, payload.assignmentId),
-      { limit: () => this.paused() ? 0 : this.slots.launches(), retry: [2000, 60000] });
+      { limit: () => this.paused() ? 0 : this.isControl ? 4 : this.slots.launches(), retry: [2000, 60000] });
     this.effects.handle("delivery", payload => this.deliver(payload.ticketId),
       { limit: () => this.paused() ? 0 : 4, quiet: true });
     this.effects.handle("relay", async (payload, id) => {
       const agentId = this.options.set.orchestratorAgentId;
       if (!agentId) throw new Later("No orchestrator bound");
       await options.paseo.agents.ref(agentId).send(payload.text, { messageId: id, activeTurnBehavior: "steer" });
+      if (options.projectId && options.requesterAgentId) await options.paseo.agents.ref(options.requesterAgentId).send(JSON.stringify({ kind: "project_report", project_id: options.projectId, report: payload.text }), { messageId: id + ":parent", activeTurnBehavior: "steer" });
     }, { limit: () => this.paused() ? 0 : 1 });
     this.effects.handle("assessment", async ({ triggerId }) => {
       const candidate = this.engine.candidate(triggerId);
@@ -116,7 +136,7 @@ export class PaseoRuntime {
     }, { limit: () => this.paused() ? 0 : 1 });
     this.passes = new Passes({ engine: this.engine, effects: this.effects, health: this.health.claim("runtime"),
       lifetime: this.lifetime.signal, configured: () => !!this.options.set.orchestratorAgentId, closing: () => this.closed });
-    this.github = new GithubSources({ store: this.store, engine: this.engine,
+    this.github = options.github ?? new GithubSources({ store: this.store, engine: this.engine,
       receive: trigger => this.passes.receive(trigger), notify: message => outbox.send(message),
       paused: () => this.paused() || !this.options.set.orchestratorAgentId,
       report: (id, status) => {
@@ -124,7 +144,23 @@ export class PaseoRuntime {
         this.githubHealth.get(id)!.set(status);
       },
     }, options.githubCommands);
-    this.github.reconcile(this.options.set.members);
+    if (!options.github) this.github.reconcile(this.options.set.members);
+    if (!options.deferStart) this.start();
+  }
+
+  get sourceHealth() { return this.options.sourceHealth?.() ?? this.health.all; }
+  get sessionId(): string | undefined { return this.options.sessionId || this.options.set.selectedSessionId || this.options.set.orchestratorAgentId || undefined; }
+  get projectId(): string | undefined { return this.options.projectId; }
+  get isControl(): boolean { return !!this.options.control; }
+  get coordinatorAgentId(): string | null { return this.options.set.orchestratorAgentId; }
+  get events(): RuntimeEventBus | undefined { return this.options.eventBus; }
+  activeWorkerIds(): string[] { return this.isControl ? [] : [...this.busy]; }
+  parentAllowed(meta: Record<string, unknown>): boolean { return typeof meta.parentTicketId !== "string" || !this.options.parentActive || this.options.parentActive(meta.parentTicketId); }
+  allowedWorkspace(workspaceId: string): boolean { return this.options.set.members.some(member => member.workspaceId === workspaceId && member.wireEnabled && !member.manuallyStopped && (!this.projectId || member.workspaceId === this.projectId)); }
+  notify(message: OutboundMessage): void { this.outbox.send(message); }
+  start(): void {
+    if (this.started || this.closed) return;
+    this.started = true;
     this.effects.start();
     // Official recovery path: pending effects survive; interrupted Assignments receive recovery inputs.
     for (const ticket of this.store.tickets.active()) {
@@ -136,14 +172,15 @@ export class PaseoRuntime {
     this.backgroundTimer = setInterval(() => { void this.checkBackground().catch(error => console.error(error)); }, 2000);
   }
 
-  private configure(): void {
+  private configure(source: SettingsOrigin | "internal" = "internal"): void {
     const old = this.store.settings();
-    const settings = SettingsSchema.parse({ ...old, executor: { ...old.executor, maxWorkers: this.options.set.maxConcurrentWorkers },
-      policy: { ...old.policy, sources: { ...githubPolicies(this.options.set), paseo: { allowed: this.options.set.orchestratorAgentId ? [{ id: this.options.set.orchestratorAgentId }] : [] } } } });
-    if (JSON.stringify(settings) !== JSON.stringify(old)) this.store.saveSettings(settings);
+    const settings = SettingsSchema.parse({ ...old, executor: { ...old.executor, maxWorkers: this.options.workerLimit?.() ?? (this.options.sessionId && settingsRevision(this.store) ? old.executor.maxWorkers : this.options.set.maxConcurrentWorkers) },
+      policy: { ...old.policy, sources: { ...githubPolicies(this.options.set), paseo: { allowed: [...new Set([this.options.set.orchestratorAgentId, this.options.requesterAgentId, this.sessionId].filter((id): id is string => !!id))].map(id => ({ id })) } } } });
+    recordSettings(this.store, settings, source);
   }
 
-  update(set: WorkspaceSet): void {
+  update(set: WorkspaceSet, source: SettingsOrigin | "internal" = "internal", requesterAgentId?: string): void {
+    if (this.projectId && requesterAgentId) this.options.requesterAgentId = requesterAgentId;
     const before = policyVersion(this.store.settings());
     for (const ticket of this.store.tickets.open()) {
       const origin = this.store.triggers.get(ticket.origin.triggerId)!;
@@ -151,18 +188,38 @@ export class PaseoRuntime {
         && member.wireEnabled && !member.manuallyStopped
         && (!origin.source.startsWith("github-") || (member.github?.enabled && sourceId(member) === origin.source)))) this.stop(ticket.id);
     }
+    const previousCoordinator = this.coordinatorAgentId;
     this.options.set = set;
-    this.configure();
-    this.github.reconcile(set.members);
+    this.configure(source);
+    if (this.isControl && set.orchestratorAgentId && previousCoordinator !== set.orchestratorAgentId) {
+      for (const ticket of this.store.tickets.open()) {
+        const binding = this.worker(ticket.id);
+        if (binding) this.store.set(`paseo:worker:${ticket.id}`, { ...binding, agentId: set.orchestratorAgentId });
+        this.effects.enqueue("relay", `coordinator-rebound:${ticket.id}:${set.orchestratorAgentId}`, { text: JSON.stringify({ kind: "collection_task", ticket_id: ticket.id, title: ticket.title, scope: ticket.mandate.scope, resumed: true }) });
+      }
+    }
+    if (!this.options.github) this.github.reconcile(set.members);
     const after = policyVersion(this.store.settings());
     if (before !== after) this.engine.policyChanged(before, after);
     this.passes.request();
   }
 
   paused(): boolean { return this.closed || this.store.settings().paused; }
+  saveManagement(settings: Settings, revision: number, source: SettingsOrigin = "panel"): void {
+    if (settingsRevision(this.store) !== revision) throw new Error("配置已变更，请重新加载后保存");
+    const before = this.store.settings();
+    const from = policyVersion(before), to = policyVersion(settings);
+    const effects = policyEffects(this.store.tickets.open(), before, settings, () => ({ scope: input =>
+      input.source === "paseo" ? { listened: true, observed: false } : this.github.scope(input) }));
+    this.store.atomic(() => {
+      if (!recordSettings(this.store, settings, source, undefined, [...effects.keys()])) return;
+      if (from !== to) this.engine.policyChanged(from, to, effects);
+    });
+    this.passes.request();
+  }
   pause(paused: boolean): void {
-    this.store.saveSettings({ ...this.store.settings(), paused });
-    this.github.reconcile(this.options.set.members);
+    recordSettings(this.store, { ...this.store.settings(), paused }, "panel", "pause");
+    if (!this.options.github) this.github.reconcile(this.options.set.members);
     this.passes.request();
   }
   worker(ticketId: string): WorkerBinding | undefined { return this.store.get<WorkerBinding>(`paseo:worker:${ticketId}`); }
@@ -173,24 +230,46 @@ export class PaseoRuntime {
     if (!member || member.cwd !== origin.meta.cwd || !member.wireEnabled || member.manuallyStopped) throw new Later("Workspace is not enabled");
     return member;
   }
-  dispatch(workspaceId: string, text: string, threadId: string = randomUUID(), messageId: string = randomUUID()): { ticketId: string; triggerId: string } {
+  private summarizeTitle(text: string, explicitTitle?: string): string {
+    const firstLine = text.trim().split(/\r?\n/)[0] ?? "";
+    const raw = (explicitTitle?.trim() || firstLine.split(/[。！？]|[.!?](?=\s|$)/u)[0]).replace(/\s+/g, " ").trim();
+    const characters = Array.from(raw || "未命名任务");
+    return characters.length > 32 ? `${characters.slice(0, 31).join("")}…` : characters.join("");
+  }
+
+  dispatch(workspaceId: string, text: string, threadId: string = randomUUID(), messageId: string = randomUUID(), title?: string, parentTicketId?: string): { ticketId: string; triggerId: string } {
+    if (this.projectId && !parentTicketId) throw new Error("请在主协调器视图创建总任务，再委派项目工作");
+    if (!this.parentAllowed({ parentTicketId })) throw new Error("总任务已结束");
     if (this.paused()) throw new Error("工作区集合已暂停");
     const parent = this.options.set.orchestratorAgentId;
     if (!parent) throw new Error("请先绑定协调者");
     const member = this.options.set.members.find(item => item.workspaceId === workspaceId);
     if (!member || !member.wireEnabled || member.manuallyStopped) throw new Error("工作区不在可调度范围内");
-    const trigger: Trigger = { id: key(this.options.set.id, messageId), source: "paseo",
-      threads: [{ source: "paseo", id: `${workspaceId}:${threadId}` }], actor: { source: "paseo", id: parent },
+    const trigger: Trigger = { id: this.options.sessionId ? key(this.options.set.id, this.sessionId!, this.projectId || "", messageId) : key(this.options.set.id, messageId), source: "paseo",
+      threads: [{ source: "paseo", id: `${workspaceId}:${threadId}` }], actor: { source: "paseo", id: this.sessionId || parent },
       human: true, addressed: "direct", at: new Date().toISOString(), text,
-      channel: { source: "paseo", thread: `${workspaceId}:${threadId}`, address: { agentId: parent } }, meta: { workspaceId, cwd: member.cwd } };
+      channel: { source: "paseo", thread: `${workspaceId}:${threadId}`, address: { agentId: parent } }, meta: { workspaceId, cwd: member.cwd, ...(parentTicketId ? { parentTicketId } : {}) } };
     this.engine.receive(trigger);
     const owner = followupOwners(trigger, this.store)[0];
-    const decision = owner ? undefined : this.engine.decide(trigger.id, { kind: "accept", title: text.slice(0, 160), scope: text,
+    const decision = owner ? undefined : this.engine.decide(trigger.id, { kind: "accept", title: this.summarizeTitle(text, title), scope: text,
       reason: { code: "explicitRouted" }, name: "task" });
     const ticketId = owner || decision?.ticketId;
     if (!ticketId) throw new Error("任务未获准创建");
     this.passes.request();
     return { ticketId, triggerId: trigger.id };
+  }
+
+  submit(workspaceId: string, text: string, delegation: { parentTicketId: string; requesterAgentId: string; requestId?: string; title?: string; original?: unknown }): { triggerId: string } {
+    if (!this.allowedWorkspace(workspaceId) || delegation.requesterAgentId !== this.options.requesterAgentId) throw new Error("委派不属于当前项目或协调会话");
+    const member = this.options.set.members.find(member => member.workspaceId === workspaceId)!;
+    const requestId = delegation.requestId || randomUUID();
+    const trigger: Trigger = { id: key(this.options.set.id, this.sessionId || "", this.projectId || workspaceId, delegation.parentTicketId, requestId),
+      source: "paseo", actor: { source: "paseo", id: this.sessionId || delegation.requesterAgentId }, human: true, addressed: "direct", at: new Date().toISOString(), text,
+      threads: [{ source: "paseo", id: `${workspaceId}:delegation:${delegation.parentTicketId}:${requestId}` }],
+      channel: { source: "paseo", thread: `${workspaceId}:delegation:${delegation.parentTicketId}:${requestId}`, address: { agentId: this.sessionId || delegation.requesterAgentId } },
+      meta: { workspaceId, cwd: member.cwd, parentTicketId: delegation.parentTicketId, requestId, original: delegation.original } };
+    this.passes.receive(trigger);
+    return { triggerId: trigger.id };
   }
 
   private async prepare(ticket: Ticket): Promise<string> {
@@ -201,7 +280,7 @@ export class PaseoRuntime {
     const directory = ticket.execution!.directory;
     mkdirSync(join(this.options.directory, "work"), { recursive: true });
     if (!existsSync(directory)) {
-      await run("git", ["-C", member.cwd, "worktree", "add", "-b", `superagent/${ticket.execution!.name}`, directory, "HEAD"],
+      await run("git", ["-C", member.cwd, "worktree", "add", "-b", `superagent/${this.sessionId ? key(this.sessionId, this.projectId || "").slice(0, 12) + "/" : ""}${ticket.execution!.name}`, directory, "HEAD"],
         { windowsHide: true, timeout: 60000 });
     }
     const { stdout } = await run("git", ["-C", directory, "rev-parse", "--show-toplevel"], { windowsHide: true });
@@ -222,6 +301,16 @@ export class PaseoRuntime {
     if (this.closed) throw new Later("Runtime is closing");
     const ticket = this.store.tickets.get(ticketId);
     if (!ticket || !liveTicket(ticket) || latestAssignment(ticket)?.id !== assignmentId || latestAssignment(ticket)?.state !== "pending") return;
+    const origin = this.store.triggers.get(ticket.origin.triggerId);
+    if (origin && (!this.allowedWorkspace(String(origin.meta.workspaceId)) || !this.parentAllowed(origin.meta))) { this.engine.stopTicket(ticketId); return; }
+    if (this.isControl) {
+      const agentId = this.coordinatorAgentId;
+      if (!agentId) throw new Later("No coordinator bound");
+      this.store.set(`paseo:worker:${ticketId}`, { agentId, assignmentId, directory: this.options.directory });
+      await this.options.paseo.agents.ref(agentId).send(JSON.stringify({ kind: "collection_task", ticket_id: ticketId, title: ticket.title, scope: ticket.mandate.scope }), { messageId: assignmentId, activeTurnBehavior: "steer" });
+      this.engine.assignmentStarted(ticketId, assignmentId);
+      return;
+    }
     this.slots.reserve(ticketId, "launch");
     try {
       let directory: string;
@@ -248,8 +337,9 @@ export class PaseoRuntime {
         DSH_SUPERAGENT_GITHUB_CLI: github.cli, DSH_SUPERAGENT_NAME: ticket.execution!.name,
         DSH_SUPERAGENT_GITHUB_NUMBER: String(sourceNumber(this.store.triggers.get(ticket.origin.triggerId))),
       } : undefined, agentId: binding.agentId, idempotencyKey: assignmentId,
-        cwd: directory, config: { provider: parent.agent.provider }, background: this.options.set.backgroundWorkers,
-        title: ticket.title, metadata: { "workspace-set/role": "worker", "workspace-set.setId": this.options.set.id,
+        cwd: directory, config: { provider: parent.agent.model ? `${parent.agent.provider}/${parent.agent.model}` : parent.agent.provider }, background: this.options.set.backgroundWorkers,
+        title: `[${this.member(ticket).alias}] ${ticket.title}`, metadata: { "workspace-set/role": "worker", "workspace-set.setId": this.options.set.id,
+          ...(this.sessionId ? { "workspace-set.sessionId": this.sessionId } : {}), ...(this.projectId ? { "workspace-set.projectId": this.projectId } : {}),
           "workspace-set.ticketId": ticketId, "workspace-set.assignmentId": assignmentId,
           "workspace-set.parentAgentId": parentId, "workspace-set.memberRole": this.member(ticket).role } });
       if (!this.current(ticketId, assignmentId)) { await this.stopWorker(ticketId, assignmentId); return; }
@@ -282,7 +372,7 @@ export class PaseoRuntime {
     const first = this.store.tickets.get(ticketId), assignment = first && runningAssignment(first);
     if (!first || !liveTicket(first) || !assignment || !first.undelivered.length) return;
     this.member(first);
-    if (!this.busy.has(ticketId)) this.slots.reserve(ticketId, first.undelivered.some(id => first.inputs.some(input => input.id === id && input.kind === "trigger" && input.human)) ? "person" : "wake");
+    if (!this.isControl && !this.busy.has(ticketId)) this.slots.reserve(ticketId, first.undelivered.some(id => first.inputs.some(input => input.id === id && input.kind === "trigger" && input.human)) ? "person" : "wake");
     try {
       while (true) {
         const ticket = this.current(ticketId, assignment.id), inputId = ticket?.undelivered[0];
@@ -294,7 +384,7 @@ export class PaseoRuntime {
         const binding = this.worker(ticketId);
         if (!binding || binding.assignmentId !== assignment.id) throw new Error("Worker binding missing");
         if (text) {
-          this.busy.add(ticketId);
+          if (!this.isControl) this.busy.add(ticketId);
           await this.options.paseo.agents.ref(binding.agentId).send(text, { messageId: inputId, activeTurnBehavior: "steer" });
         }
         this.engine.inputsDelivered(ticketId, assignment.id, [inputId]);
@@ -303,12 +393,29 @@ export class PaseoRuntime {
       this.busy.delete(ticketId);
       this.engine.deliveryFailed(ticketId, assignment.id, String(error));
       throw error;
-    } finally { this.slots.free(ticketId); }
+    } finally { if (!this.isControl) this.slots.free(ticketId); }
   }
 
   report(ticketId: string, report: WorkerReport): Ticket {
     return this.store.atomic(() => {
       const ticket = this.engine.report(ticketId, report);
+      const origin = this.store.triggers.get(ticket.origin.triggerId);
+      const workspaceId = typeof origin?.meta.workspaceId === "string" ? origin.meta.workspaceId : this.projectId;
+      const isErr = report.state === "failed" || report.state === "blocked";
+      this.options.eventBus?.emit({
+        eventType: "agent.report",
+        sessionId: this.sessionId,
+        projectId: this.projectId,
+        ticketId,
+        agentId: this.worker(ticketId)?.agentId,
+        coordinatorId: this.coordinatorAgentId ?? undefined,
+        source: workspaceId || ticketId,
+        target: this.coordinatorAgentId ?? undefined,
+        flowKind: isErr ? "error" : "data",
+        status: report.state === "failed" ? "error" : report.state === "blocked" || report.state === "waiting" ? "warning" : "ok",
+        summary: `[${report.state}] ${report.summary.slice(0, 120)}`,
+        payload: { state: report.state, summary: report.summary },
+      });
       const relay = reportRelay(ticket, report);
       if (relay) this.effects.enqueue("relay", relay.id, { text: relay.text });
       return ticket;
@@ -345,8 +452,19 @@ export class PaseoRuntime {
       await this.turnEnded(ticketId, binding.assignmentId, state.outcome, state.summary);
     }
   }
-  stop(ticketId: string): void { this.engine.stopTicket(ticketId); this.passes.request(); }
+  stop(ticketId: string): void {
+    this.engine.stopTicket(ticketId);
+    if (this.isControl && this.onParentStop) {
+      const task = Promise.resolve(this.stopping.get(ticketId)).then(() => this.onParentStop!(ticketId)).catch(error => { this.stopErrors.set(ticketId, error); }).finally(() => { if (this.stopping.get(ticketId) === task) this.stopping.delete(ticketId); });
+      this.stopping.set(ticketId, task);
+    }
+    this.passes.request();
+  }
   private async stopWorker(ticketId: string, assignmentId: string, interrupt = true): Promise<void> {
+    if (this.isControl) {
+      if (!this.closed && this.store.tickets.get(ticketId)?.ended) await this.onParentStop?.(ticketId);
+      return;
+    }
     this.busy.delete(ticketId);
     this.background.delete(ticketId);
     const binding = this.worker(ticketId);
@@ -382,15 +500,46 @@ export class PaseoRuntime {
       throw new AggregateError(errors, "Worker 停止失败，请检查对应会话");
     }
   }
-  async close(): Promise<void> {
+  /** Verified, retryable teardown; ordinary close is only best-effort process shutdown. */
+  async stopForDeletion(): Promise<void> {
+    this.pause(true);
+    this.onParentStop = undefined; // The manager stops every project, including pending delegations.
+    const pendingKey = "paseo:deletion-workers";
+    const pending = new Map((this.store.get<{ ticketId: string; assignmentId: string }[]>(pendingKey) ?? []).map(item => [item.ticketId, item]));
+    const open = this.store.tickets.open();
+    for (const id of new Set([...open.map(ticket => ticket.id), ...this.stopErrors.keys()])) {
+      const binding = this.worker(id);
+      if (binding) pending.set(id, { ticketId: id, assignmentId: binding.assignmentId });
+    }
+    this.store.set(pendingKey, [...pending.values()]);
+    for (const ticket of open) this.engine.stopTicket(ticket.id);
+    await this.passes.idle();
+    await Promise.allSettled(this.stopping.values());
+    const errors: unknown[] = [], stopped = new Set<string>();
+    for (const item of pending.values()) {
+      const binding = this.worker(item.ticketId);
+      if (!binding || stopped.has(binding.agentId)) continue;
+      stopped.add(binding.agentId);
+      try {
+        const ref = this.options.paseo.agents.ref(binding.agentId), snapshot = await ref.refresh();
+        if (!snapshot || snapshot.agent.metadata?.["workspace-set.setId"] !== this.options.set.id) continue;
+        if (this.isControl) await ref.reload();
+        else await this.stopWorker(item.ticketId, item.assignmentId);
+      } catch (error) { errors.push(error); }
+    }
+    if (errors.length) throw new AggregateError(errors, "部分执行器未能停止，请重试删除");
+    this.stopErrors.clear();
+    this.store.set(pendingKey, []);
+  }
+  async close(stopWorkers = true): Promise<void> {
     if (this.closed) return;
     this.closed = true;
     clearInterval(this.backgroundTimer);
     this.lifetime.abort();
-    await this.github.close();
+    if (!this.options.github) await this.github.close();
     await this.passes.stop();
     await this.effects.drain();
-    await Promise.allSettled(this.store.tickets.list().map(ticket => { const binding = this.worker(ticket.id); return binding ? this.stopWorker(ticket.id, binding.assignmentId, this.busy.has(ticket.id)) : Promise.resolve(); }));
+    if (stopWorkers) await Promise.allSettled(this.store.tickets.list().map(ticket => { const binding = this.worker(ticket.id); return binding ? this.stopWorker(ticket.id, binding.assignmentId, this.busy.has(ticket.id)) : Promise.resolve(); }));
     await Promise.allSettled(this.stopping.values());
     this.store.close();
   }

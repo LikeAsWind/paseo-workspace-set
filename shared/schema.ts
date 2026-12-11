@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { GithubSettingsSchema } from "./github";
 
-export const RoleEnum = z.enum(["frontend", "backend", "mobile", "agent", "shared"]);
+export const RoleEnum = z.enum(["worker", "frontend", "backend", "mobile", "agent", "shared"]);
 export type WorkspaceRole = z.infer<typeof RoleEnum>;
 
 export const MemberStatusEnum = z.enum(["idle", "working", "completed", "blocked"]);
@@ -10,14 +10,41 @@ export type MemberStatus = z.infer<typeof MemberStatusEnum>;
 export const FlowDirectionEnum = z.enum(["idle", "outbound", "inbound"]);
 export type FlowDirection = z.infer<typeof FlowDirectionEnum>;
 
+export const DEFAULT_WORKER_RULE = "负责该工作区范围内的任务";
+
+export const WORKER_RULE_TEMPLATE = `## 1. Project Overview
+- 定位：<说明本项目是干嘛的、服务谁、核心模块>
+- 协作边界：<本项目只负责什么；哪些能力由集合内其他项目提供>
+
+## 2. Tech Stack
+- 核心栈：<语言版本 / 框架 / 状态管理 / UI 或 ORM 选型>
+- 包管理与工程化：<唯一包管理器、格式化与校验工具>
+- 禁止引入：<禁止使用的库或反模式>
+
+## 3. Commands
+- 安装 / 初始化：<空仓库脚手架或依赖安装命令>
+- 开发 / 构建：<启动与打包命令>
+- 校验 / 测试：<Typecheck / Lint / 单测命令>
+
+## 4. Structure & Boundaries
+- 目录约定：<核心源码、API 层、测试目录>
+- 禁改区域：<禁止修改的目录或生成文件>
+
+## 5. Conventions
+- <接口封装、错误处理、命名风格、文案语言等硬性约束>
+
+## 6. Done Gate
+- <上报 ready 前必须在本仓库跑通的检查项>`;
+
 export const WorkspaceMemberSchema = z.object({
   github: GithubSettingsSchema.optional(),
   workspaceId: z.string().min(1),
   alias: z.string().min(1),
   cwd: z.string().min(1),
   branch: z.string().optional(),
-  role: RoleEnum,
-  intentRule: z.string().default("asks for domain task"),
+  role: RoleEnum.default("worker"),
+  intentRule: z.string().default(DEFAULT_WORKER_RULE),
+  workerRule: z.string().default(""),
   wireEnabled: z.boolean().default(true),
   manuallyStopped: z.boolean().default(false),
   workerAgentId: z.string().nullable().default(null),
@@ -49,11 +76,28 @@ export const AttentionItemSchema = z.object({
 });
 export type AttentionItem = z.infer<typeof AttentionItemSchema>;
 
+export const CoordinationSessionSchema = z.object({
+  id: z.string(), name: z.string().min(1), createdAt: z.string(),
+  agentId: z.string().optional(), workspaceId: z.string().optional(),
+  mode: z.enum(["single", "collection", "legacy"]), workspaceIds: z.array(z.string()),
+  projects: z.record(z.string(), z.string()).default({}),
+});
+export type CoordinationSession = z.infer<typeof CoordinationSessionSchema>;
+
 export const WorkspaceSetSchema = z.object({
   id: z.string(),
   name: z.string().min(1),
   orchestratorWorkspaceId: z.string(),
   orchestratorAgentId: z.string().nullable().default(null),
+  coordinationWorkspaceId: z.string().optional(),
+  deletion: z.object({ requestedAt: z.string(), archiveCoordinator: z.boolean(), error: z.string().optional() }).optional(),
+  sessions: z.array(CoordinationSessionSchema).optional(),
+  listenerSessionId: z.string().nullable().optional(),
+  selectedSessionId: z.string().optional(),
+  defaultSessionId: z.string().nullable().optional(),
+  projectWorkspaceId: z.string().optional(),
+  collectionMembers: z.array(WorkspaceMemberSchema).optional(),
+  runtimeWorkers: z.array(z.object({ ticketId: z.string(), workspaceId: z.string(), agentId: z.string(), title: z.string(), state: z.string() })).optional(),
   backgroundWorkers: z.boolean().default(true),
   maxConcurrentWorkers: z.number().int().min(1).max(16).default(4),
   members: z.array(WorkspaceMemberSchema),
@@ -69,9 +113,10 @@ export const PluginStateSchema = z.object({
 export type PluginState = z.infer<typeof PluginStateSchema>;
 
 export const ROLE_DEFAULT_RULES: Record<WorkspaceRole, string> = {
-  frontend: "asks for UI / Web 卡片",
-  backend: "asks for API / 状态机",
-  mobile: "asks for App / RN 端",
-  agent: "asks for Tool / 追问流",
-  shared: "asks for 共享模块",
+  worker: DEFAULT_WORKER_RULE,
+  frontend: DEFAULT_WORKER_RULE,
+  backend: DEFAULT_WORKER_RULE,
+  mobile: DEFAULT_WORKER_RULE,
+  agent: DEFAULT_WORKER_RULE,
+  shared: DEFAULT_WORKER_RULE,
 };

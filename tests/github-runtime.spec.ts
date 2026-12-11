@@ -31,6 +31,29 @@ function setup() {
   const event = (login = 'alice') => commentTrigger({ id: 9, body: '@agent-bot fix it', user: { login, type: 'User' }, updated_at: '2026-12-10T00:00:00Z' }, { number: 12, isPr: false }, 'conversation', 'agent-bot');
   return { runtime, run, set, ref, event };
 }
+it('refreshes only the selected repository labels and retains the last good cache on a CLI failure', async () => {
+  const { runtime, set, run } = setup();
+  const id = sourceId(set.members[0]);
+  const original = run.getMockImplementation()!;
+  let fail = false;
+  run.mockImplementation(async (program, args, ...rest) => {
+    if (args[1]?.includes('/labels?')) {
+      if (fail) throw new Error('GitHub unavailable');
+      return JSON.stringify([[{ name: 'bug', color: 'ff0000', description: null }], [{ name: 'help', color: '00ff00' }]]);
+    }
+    return original(program, args, ...rest);
+  });
+  expect(await runtime.github.refreshLabels(id)).toHaveLength(2);
+  expect(run.mock.calls.some(([, args]) => args[1] === 'repos/acme/web/labels?per_page=100')).toBe(true);
+  expect(runtime.store.get(`paseo:github-labels:${sourceId(set.members[1])}`)).toBeUndefined();
+  fail = true;
+  await expect(runtime.github.refreshLabels(id)).rejects.toThrow('GitHub unavailable');
+  expect(runtime.store.get<any[]>(`paseo:github-labels:${id}`)).toHaveLength(2);
+  run.mockImplementation(async (program, args, ...rest) => args[1]?.includes('/labels?') ? '{"invalid":true}' : original(program, args, ...rest));
+  await expect(runtime.github.refreshLabels(id)).rejects.toThrow();
+  expect(runtime.store.get<any[]>(`paseo:github-labels:${id}`)).toHaveLength(2);
+  await expect(runtime.github.refreshLabels('missing')).rejects.toThrow('未启用');
+});
 it('routes same-number GitHub requests to distinct workspace tickets and replies in the original repository', async () => {
   const { runtime, set, event, run } = setup();
   for (const member of set.members) await runtime.github.get(sourceId(member))!.context.receive(event());

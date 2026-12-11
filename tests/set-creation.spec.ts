@@ -1,0 +1,229 @@
+import { afterEach, beforeAll, expect, it, vi } from "vitest";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+// Compile the server graph before timing individual assertions; importing registers no resources.
+beforeAll(async () => { await import("../index.server"); }, 60000);
+const originalHome = process.env.PASEO_HOME;
+let directory: string, close: (() => Promise<void>) | undefined;
+afterEach(async () => {
+  await close?.(); close = undefined;
+  if (directory) rmSync(directory, { recursive: true, force: true });
+  if (originalHome === undefined) delete process.env.PASEO_HOME; else process.env.PASEO_HOME = originalHome;
+});
+
+async function boot() {
+  vi.resetModules();
+  directory = mkdtempSync(join(tmpdir(), "paseo-set-create-"));
+  process.env.PASEO_HOME = directory;
+  const { default: contribute } = await import("../index.server");
+  const { readPluginState } = await import("../server/store");
+  const handlers = new Map<string, any>(), hooks = new Map<string, any>();
+  close = contribute({ addHook: (name: string, hook: any) => { hooks.set(name, hook); return () => {}; }, handle: (contract: any, handler: any) => handlers.set(contract.name, handler) } as any) as () => Promise<void>;
+  const agent = { send: vi.fn(async (_text?: string) => {}), refresh: vi.fn(async () => ({ agent: { id: "router", workspaceId: "root", provider: "codex" } })),
+    setMetadata: vi.fn(async () => {}), reload: vi.fn(async () => {}) };
+  const autoAgent = { send: vi.fn(async () => {}), refresh: vi.fn(async () => ({ agent: { provider: "codex", model: "default-model" } })), reload: vi.fn(async () => {}), archive: vi.fn(async () => {}) };
+  const workspace = { id: "coord-workspace", setMetadata: vi.fn(async () => {}) };
+  const providers = { waitForReady: vi.fn(async () => ({ entries: [{ provider: "codex", status: "ready", models: [{ id: "other" }, { id: "default-model", isDefault: true }] }] })) };
+  const reused = { id: workspace.id, directory, refresh: vi.fn(async () => ({ metadata: workspace.setMetadata.mock.calls.at(-1)?.[0] })), agents: { create: vi.fn(async () => ({})) } };
+  const workspaces = { ref: () => reused, create: vi.fn(async () => workspace), archive: vi.fn(async () => ({})) };
+  const paseo = { agents: { ref: (id: string) => id === "router" ? agent : autoAgent }, workspaces, providers } as any;
+  const save = (input: any) => handlers.get("workspace_set.set.save")(input, { paseo });
+  const input = { name: "Test", orchestratorWorkspaceId: "root", backgroundWorkers: true,
+    members: [{ workspaceId: "web", alias: "web", cwd: directory, role: "worker" }] };
+  const create = (setId: string, name = "Session") => handlers.get("workspace_set.session.create")({ setId, name }, { paseo });
+  return { create, reused, handlers, hooks, paseo, save, agent, autoAgent, workspace, providers, workspaces, input, readPluginState };
+}
+
+it("rejects an unknown update ID", async () => {
+  const { save, input, readPluginState } = await boot();
+  await expect(save({ ...input, id: "missing" })).rejects.toThrow("不存在");
+  expect((await readPluginState()).sets).toHaveLength(0);
+});
+
+it("saves collection configuration without creating a coordinator", async () => {
+  const { save, input, workspaces } = await boot();
+  const set = await save(input);
+  expect(set.sessions).toEqual([]);
+  expect(set.orchestratorAgentId).toBeNull();
+  expect(workspaces.create).not.toHaveBeenCalled();
+});
+
+it("creates independent sessions in one visible native workspace", async () => {
+  const { save, create, input, workspaces, reused, readPluginState, paseo } = await boot();
+  const set = await save(input);
+  const first = await create(set.id, "First"), second = await create(set.id, "Second");
+  expect(workspaces.create).toHaveBeenCalledOnce();
+  expect(reused.agents.create).toHaveBeenCalledOnce();
+  expect(first.orchestratorWorkspaceId).toBe(second.orchestratorWorkspaceId);
+  expect(first.selectedSessionId).not.toBe(second.selectedSessionId);
+  expect((await readPluginState()).sets[0].defaultSessionId).toBe(first.selectedSessionId);
+  const { runtimeFor } = await import("../server/paseo/manager");
+  const a = await runtimeFor(paseo, set.id, undefined, first.selectedSessionId);
+  const b = await runtimeFor(paseo, set.id, undefined, second.selectedSessionId);
+  a.pause(true);
+  expect(b.paused()).toBe(false);
+  expect(a.store).not.toBe(b.store);
+  a.store.set("test:owner", "first");
+  const { closeRuntimes } = await import("../server/paseo/manager");
+  await closeRuntimes();
+  const restoredA = await runtimeFor(paseo, set.id, undefined, first.selectedSessionId);
+  const restoredB = await runtimeFor(paseo, set.id, undefined, second.selectedSessionId);
+  expect(restoredA.paused()).toBe(true);
+  expect(restoredB.paused()).toBe(false);
+  expect(restoredA.store.get("test:owner")).toBe("first");
+  expect(restoredB.store.get("test:owner")).toBeUndefined();
+});
+
+it("keeps the collection when no provider model is ready", async () => {
+  const { save, create, input, providers, workspaces, readPluginState } = await boot();
+  const set = await save(input); providers.waitForReady.mockResolvedValueOnce({ entries: [] });
+  await expect(create(set.id)).rejects.toThrow("模型");
+  expect(workspaces.create).not.toHaveBeenCalled();
+  expect((await readPluginState()).sets[0].sessions).toEqual([]);
+});
+
+it("does not persist a session when native creation fails", async () => {
+  const { save, create, input, workspaces, readPluginState } = await boot();
+  const set = await save(input); workspaces.create.mockRejectedValueOnce(new Error("host creation failed"));
+  await expect(create(set.id)).rejects.toThrow("host creation failed");
+  expect((await readPluginState()).sets[0].sessions).toEqual([]);
+});
+
+it("archives newly allocated resources when workspace metadata fails", async () => {
+  const { save, create, input, workspace, workspaces, autoAgent, readPluginState } = await boot();
+  const set = await save(input); workspace.setMetadata.mockRejectedValueOnce(new Error("workspace metadata failed"));
+  await expect(create(set.id)).rejects.toThrow("workspace metadata failed");
+  expect(workspaces.archive).toHaveBeenCalledWith(workspace.id);
+  expect(autoAgent.archive).toHaveBeenCalledOnce();
+  expect((await readPluginState()).sets[0].sessions).toEqual([]);
+});
+
+it("preserves session identity and reports activation failure", async () => {
+  const { save, create, input, autoAgent, workspaces, readPluginState } = await boot();
+  const set = await save(input); autoAgent.reload.mockRejectedValueOnce(new Error("reload unavailable"));
+  const result = await create(set.id);
+  expect(result.warning).toContain("reload unavailable");
+  expect((await readPluginState()).sets[0].sessions![0].id).toBe(result.selectedSessionId);
+  await save({ ...input, id: set.id, orchestratorWorkspaceId: undefined });
+  expect(workspaces.create).toHaveBeenCalledOnce();
+});
+
+it("validates coordinator workspace before creating or changing metadata", async () => {
+  const { save, input, agent, readPluginState } = await boot();
+  await expect(save({ ...input, orchestratorWorkspaceId: "other", orchestratorAgentId: "router" })).rejects.toThrow("工作区");
+  expect(agent.setMetadata).not.toHaveBeenCalled();
+  expect((await readPluginState()).sets).toHaveLength(0);
+});
+
+it("does not create a collection when coordinator metadata cannot be bound", async () => {
+  const { save, input, agent, readPluginState } = await boot();
+  agent.setMetadata.mockRejectedValueOnce(new Error("metadata unavailable"));
+  await expect(save({ ...input, orchestratorAgentId: "router" })).rejects.toThrow("metadata unavailable");
+  expect((await readPluginState()).sets).toHaveLength(0);
+});
+
+it("creates a bound collection in one save and preserves the binding on ordinary updates", async () => {
+  const { save, input, agent, readPluginState } = await boot();
+  const set = await save({ ...input, orchestratorAgentId: "router" });
+  expect(set.orchestratorAgentId).toBe("router");
+  expect(agent.setMetadata).toHaveBeenCalledWith({ "workspace-set/role": "orchestrator", "workspace-set.setId": set.id });
+  expect(agent.reload).toHaveBeenCalledOnce();
+  expect((await readPluginState()).sets[0].orchestratorAgentId).toBe("router");
+  const edited = await save({ ...input, id: set.id, name: "Renamed" });
+  expect(edited).toMatchObject({ name: "Renamed", orchestratorAgentId: "router" });
+  expect(agent.reload).toHaveBeenCalledOnce();
+  await expect(save({ ...input, id: set.id, orchestratorWorkspaceId: "other" })).rejects.toThrow("工作区");
+  expect((await readPluginState()).sets[0].orchestratorWorkspaceId).toBe("root");
+});
+
+it("does not bind the same coordinator to two collections during concurrent creates", async () => {
+  const { save, input, agent, readPluginState } = await boot();
+  const results = await Promise.allSettled([save({ ...input, orchestratorAgentId: "router" }), save({ ...input, name: "Other", orchestratorAgentId: "router" })]);
+  expect(results.filter(result => result.status === "fulfilled")).toHaveLength(1);
+  const sets = (await readPluginState()).sets;
+  expect(sets).toHaveLength(1);
+  expect(agent.setMetadata).toHaveBeenCalledOnce();
+  expect(agent.setMetadata).toHaveBeenCalledWith(expect.objectContaining({ "workspace-set.setId": sets[0].id }));
+});
+
+it("rejects using a task worker as coordinator", async () => {
+  const { save, input, agent, readPluginState } = await boot();
+  agent.refresh.mockResolvedValueOnce({ agent: { id: "router", workspaceId: "root", provider: "codex", metadata: { "workspace-set/role": "worker" } } } as any);
+  await expect(save({ ...input, orchestratorAgentId: "router" })).rejects.toThrow("Worker");
+  expect((await readPluginState()).sets).toHaveLength(0);
+  expect(agent.setMetadata).not.toHaveBeenCalled();
+});
+
+it("keeps project requester identity in sync after replacing the main coordinator", async () => {
+  const { save, create, input, paseo, handlers, agent } = await boot();
+  const set = await save({ ...input, members: [...input.members, { ...input.members[0], workspaceId: "api", alias: "api" }] });
+  const session = await create(set.id);
+  const { runtimeFor, hierarchyFor } = await import("../server/paseo/manager");
+  const root = await runtimeFor(paseo, set.id, undefined, session.selectedSessionId);
+  const parent = root.dispatch("web", "Build"); await root.idle();
+  const hierarchy = await hierarchyFor(paseo, set.id, session.selectedSessionId);
+  const first = await hierarchy.delegate(parent.ticketId, "web", "First", "first");
+  const project = await runtimeFor(paseo, set.id, undefined, session.selectedSessionId, "web");
+  await handlers.get("workspace_set.orchestrator.bind")({ setId: set.id, sessionId: session.selectedSessionId, agentId: "router", workspaceId: "root" }, { paseo });
+  expect(root.worker(parent.ticketId)?.agentId).toBe("router");
+  expect(project.engine.decide(first.triggerId, { kind: "accept", title: "First", scope: "First", reason: { code: "explicitRouted" } }).ticketId).toBeTruthy();
+  root.engine.note(parent.ticketId, "Replacement coordinator input"); root.passes.request(); await root.idle();
+  expect(agent.send.mock.calls.some(call => String(call[0]).includes("Replacement coordinator input"))).toBe(true);
+  await expect(hierarchy.delegate(parent.ticketId, "web", "Second", "second")).resolves.toMatchObject({ requestId: "second" });
+  expect(() => project.submit("web", "Old requester", { parentTicketId: parent.ticketId, requesterAgentId: session.selectedSessionId! })).toThrow("委派");
+  await expect(handlers.get("workspace_set.console.dispatch")({ setId: set.id, sessionId: session.selectedSessionId, projectId: "web", workspaceId: "web", text: "Orphan" }, { paseo })).rejects.toThrow("总任务");
+});
+
+
+it("opens new root agents before registration and injects tools only after persistence and reload", async () => {
+  const { save, create, input, workspaces, workspace, reused, autoAgent, hooks, paseo, readPluginState } = await boot();
+  const set = await save(input), opened: any[] = [];
+  let creating: any;
+  const initialOpen = async (options: any) => {
+    creating = options;
+    const state = await readPluginState();
+    expect(state.sets[0].sessions?.some(session => session.id === options.agentId)).toBe(false);
+    expect(await hooks.get("agent.open.before")({ request: { agentId: options.agentId, metadata: options.metadata, tools: [], appendSystemPrompt: [] } }, { paseo })).toBeUndefined();
+  };
+  workspaces.create.mockImplementation(async (options: any) => { await initialOpen(options.agent); return workspace; });
+  reused.agents.create.mockImplementation(async (options: any) => { await initialOpen(options); return {}; });
+  autoAgent.reload.mockImplementation(async () => {
+    opened.push(await hooks.get("agent.open.before")({ request: { agentId: creating.agentId, metadata: creating.metadata, tools: [], appendSystemPrompt: [] } }, { paseo }));
+  });
+  const first = await create(set.id, "First"), second = await create(set.id, "Second");
+  expect(first.warning).toBeUndefined(); expect(second.warning).toBeUndefined();
+  expect(opened).toHaveLength(2);
+  for (const request of opened) expect(request.tools.some((tool: any) => tool.name === "dispatch_to_workspace")).toBe(true);
+  expect((await readPluginState()).sets[0].sessions).toHaveLength(2);
+  expect(first.orchestratorWorkspaceId).toBe(second.orchestratorWorkspaceId);
+});
+
+it("opens project coordinators before their mapping exists and injects the project scope after registration", async () => {
+  const { save, create, input, reused, autoAgent, hooks, paseo, readPluginState } = await boot();
+  const set = await save({ ...input, members: [...input.members, { ...input.members[0], workspaceId: "api", alias: "api" }] });
+  const session = await create(set.id);
+  let creating: any, reopened: any;
+  reused.agents.create.mockImplementation(async (options: any) => {
+    creating = options;
+    expect((await readPluginState()).sets[0].sessions![0].projects.web).toBeUndefined();
+    expect(await hooks.get("agent.open.before")({ request: { agentId: options.agentId, metadata: options.metadata, tools: [], appendSystemPrompt: [] } }, { paseo })).toBeUndefined();
+    return {};
+  });
+  autoAgent.reload.mockImplementation(async () => {
+    reopened = await hooks.get("agent.open.before")({ request: { agentId: creating.agentId, metadata: creating.metadata, tools: [], appendSystemPrompt: [] } }, { paseo });
+  });
+  const { projectRuntimeFor } = await import("../server/paseo/manager");
+  const runtime = await projectRuntimeFor(paseo, set.id, session.selectedSessionId!, "web");
+  expect(runtime.projectId).toBe("web");
+  expect(reopened.tools.some((tool: any) => tool.name === "dispatch_to_workspace")).toBe(true);
+  expect(reopened.tools.some((tool: any) => tool.name === "collection_delegate")).toBe(false);
+  expect(reopened.appendSystemPrompt.join("\n")).toContain("You coordinate one project");
+});
+
+it("does not decorate unknown or foreign coordinator identities", async () => {
+  const { save, input, hooks, paseo } = await boot();
+  const set = await save(input);
+  await expect(hooks.get("agent.open.before")({ request: { agentId: "foreign", metadata: { "workspace-set/role": "orchestrator", "workspace-set.setId": set.id, "workspace-set.sessionId": "another-session" }, tools: [], appendSystemPrompt: [] } }, { paseo })).resolves.toBeUndefined();
+});

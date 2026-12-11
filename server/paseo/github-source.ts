@@ -10,12 +10,20 @@ export const sourceId = (member: Pick<WorkspaceMember, "workspaceId" | "cwd" | "
   "github-" + key(member.workspaceId, member.cwd, member.github?.repository.toLowerCase() || "", member.github?.login.toLowerCase() || "").slice(0, 24);
 export interface GithubHost {
   store: Store;
+  /** Domain records may span scoped Stores while source state stays in one intake Store. */
+  records?: GithubRecords;
   engine: Pick<Engine, "bindThread" | "threadClosed">;
   receive(trigger: Trigger): ReceiveResult | Promise<ReceiveResult>;
   notify(message: OutboundMessage): void;
   paused(): boolean;
   active(source: string): boolean;
   report(source: string, health: Health): void;
+}
+export interface GithubRecords {
+  threads: Pick<Store['threads'], 'get' | 'describe' | 'patchMeta'>;
+  tickets: Pick<Store['tickets'], 'get' | 'open'>;
+  triggers: Pick<Store['triggers'], 'get'>;
+  read: Pick<Store['read'], 'subscribedThreads' | 'threadTriggers'>;
 }
 
 export class RepositorySource {
@@ -31,6 +39,7 @@ export class RepositorySource {
     const github = member.github!;
     const config = githubKind.schema.parse(Object.fromEntries(["repository", "cli", "pollSeconds", "observeIssues", "observePulls", "observeComments", "observeCi"].map(name => [name, github[name as keyof typeof github]])));
     const store = host.store;
+    const records = host.records ?? store;
     this.context = {
       deployment: commands.deployment, commands, ready: Promise.resolve(), configured: () => !this.controller.signal.aborted && this.host.active(this.id),
       beforePoll: async () => {
@@ -58,23 +67,23 @@ export class RepositorySource {
         keys: family => store.keys(this.prefix + family.prefix).map(name => name.slice(this.prefix.length)),
       },
       threads: {
-        get: name => this.localThread(store.threads.get(this.globalThread(name))),
-        subscribed: () => store.read.subscribedThreads(this.id).map(thread => this.localThread(thread)!),
-        describe: (name, description) => { if (this.enabled()) store.threads.describe(this.globalThread(name), description); },
-        patch: (name, meta) => { if (this.enabled()) store.threads.patchMeta(this.globalThread(name), meta); },
+        get: name => this.localThread(records.threads.get(this.globalThread(name))),
+        subscribed: () => records.read.subscribedThreads(this.id).map(thread => this.localThread(thread)!),
+        describe: (name, description) => { if (this.enabled()) records.threads.describe(this.globalThread(name), description); },
+        patch: (name, meta) => { if (this.enabled()) records.threads.patchMeta(this.globalThread(name), meta); },
       },
       tickets: {
-        get: id => this.localTicket(store.tickets.get(id)),
-        open: () => store.tickets.open().flatMap(ticket => this.localTicket(ticket) || []),
+        get: id => this.localTicket(records.tickets.get(id)),
+        open: () => records.tickets.open().flatMap(ticket => this.localTicket(ticket) || []),
         bindThread: (id, thread, own) => {
-          if (!this.enabled() || !this.localTicket(store.tickets.get(id))) throw new Error("Ticket 不属于当前 GitHub 仓库");
+          if (!this.enabled() || !this.localTicket(records.tickets.get(id))) throw new Error("Ticket 不属于当前 GitHub 仓库");
           host.engine.bindThread(id, { ...thread, source: this.id }, own);
         },
         threadClosed: (thread, outcome, at) => { if (this.enabled()) host.engine.threadClosed({ ...thread, source: this.id }, outcome, at); },
       },
       triggers: {
-        get: id => this.localTrigger(store.triggers.get(id)),
-        latest: thread => this.localTrigger(store.read.threadTriggers(this.globalThread(thread), 1)[0]),
+        get: id => this.localTrigger(records.triggers.get(id)),
+        latest: thread => this.localTrigger(records.read.threadTriggers(this.globalThread(thread), 1)[0]),
       },
       notify: message => {
         if (!this.enabled()) return;
@@ -97,7 +106,7 @@ export class RepositorySource {
   }
   private localTicket(ticket?: Ticket): Ticket | undefined {
     if (!ticket) return undefined;
-    const origin = this.host.store.triggers.get(ticket.origin.triggerId);
+    const origin = (this.host.records ?? this.host.store).triggers.get(ticket.origin.triggerId);
     if (origin?.meta.workspaceId !== this.member.workspaceId || origin.meta.cwd !== this.member.cwd) return undefined;
     if (origin.source !== "paseo" && origin.source !== this.id) return undefined;
     return { ...ticket, follows: ticket.follows?.map(follow => ({ ...follow, thread: this.localName(follow.thread) })),
