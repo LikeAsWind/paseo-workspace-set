@@ -29,7 +29,7 @@ import {
 } from "../../shared/rpc";
 import { getSetById, mutatePluginState } from "../store";
 import { sessionView } from "../../shared/sessions";
-import { hierarchyFor, blackboardFor, eventBusFor, runtimeFor, scopedRuntimes } from "./manager";
+import { notifyMentions, hierarchyFor, blackboardFor, eventBusFor, runtimeFor, scopedRuntimes } from "./manager";
 import type { ViewHost } from "./console-views";
 import {
   decisionList,
@@ -235,6 +235,7 @@ export function registerBlackboardRpcs(server: PluginServerContext) {
       mentions: input.mentions,
       replyTo: input.replyTo,
     });
+    await notifyMentions(paseo, post);
     const bus = await eventBusFor(paseo, input.setId);
     bus.emit({
       eventType: "blackboard.posted",

@@ -3,7 +3,7 @@ import { defineAgentTool, type AgentToolDefinition } from "@getpaseo/plugin/serv
 import { z } from "zod";
 import { sessionView } from "../shared/sessions";
 import type { PaseoRuntime } from "./paseo/runtime";
-import { blackboardFor, eventBusFor, runtimeFor } from "./paseo/manager";
+import { notifyMentions, scopedRuntimes, blackboardFor, eventBusFor, runtimeFor } from "./paseo/manager";
 import type { SessionHierarchy } from "./paseo/hierarchy";
 import { mutatePluginState } from "./store";
 import { replyTool } from "./superagent/tools/reply.ts";
@@ -210,6 +210,7 @@ export function createOrchestratorTools(setId: string, runtime: PaseoRuntime, hi
           mentions: args.mentions,
           replyTo: args.replyTo,
         });
+        await notifyMentions(runtime.paseo, post);
         const bus = await eventBusFor(runtime.paseo, setId);
         bus.emit({
           eventType: "blackboard.posted",

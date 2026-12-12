@@ -466,6 +466,7 @@ export function TopologyCanvas({
   const [feedPage, setFeedPage] = useState<{ index: number; through?: number }>({ index: 0 });
   const [contractsOpen, setContractsOpen] = useState(false);
   const [blackboardOpen, setBlackboardOpen] = useState(false);
+  const [mentions, setMentions] = useState<string[]>([]);
   const [bbTitle, setBbTitle] = useState("");
   const [bbBody, setBbBody] = useState("");
   const [bbType, setBbType] = useState<BlackboardPostType>("update");
@@ -853,7 +854,7 @@ export function TopologyCanvas({
         <Press
           ui={ui}
           role="button"
-          label="打开共享任务板"
+          label="打开工单与进度"
           onPress={() => openOutsideFullscreen(onOpenTaskboard)}
           onLayout={(e) => {
             const layout = e.nativeEvent.layout;
@@ -864,7 +865,7 @@ export function TopologyCanvas({
           <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: 6 }}>
             <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
               <Glyph name="LayoutList" size={14} color={c.statusSuccess} />
-              <Text style={ui.bodyStrong}>共享任务板</Text>
+              <Text style={ui.bodyStrong}>工单与进度</Text>
             </View>
             <Glyph name="ChevronRight" size={14} color={c.foregroundMuted} />
           </View>
@@ -1544,6 +1545,12 @@ export function TopologyCanvas({
                     <Button key={t} ui={ui} size="sm" title={t} variant={bbType === t ? "primary" : "ghost"} onPress={() => setBbType(t)} />
                   ))}
                 </View>
+                <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 4 }}>
+                  {[{ workspaceId: collection ? "team-coordinator" : "coordinator", alias: "主协调器" }, ...set.members.filter(m => projects[m.workspaceId])].map(m =>
+                    <Button key={m.workspaceId} ui={ui} size="sm" title={"@" + m.alias}
+                      variant={mentions.includes(m.workspaceId) ? "primary" : "ghost"}
+                      onPress={() => setMentions(prev => prev.includes(m.workspaceId) ? prev.filter(id => id !== m.workspaceId) : [...prev, m.workspaceId])} />)}
+                </View>
                 <TextInput
                   value={bbTitle}
                   onChangeText={setBbTitle}
@@ -1568,7 +1575,8 @@ export function TopologyCanvas({
                   onPress={async () => {
                     const body = bbBody.trim();
                     if (!body) return;
-                    await onPostBlackboard({ type: bbType, title: bbTitle.trim() || undefined, body });
+                    await onPostBlackboard({ type: bbType, title: bbTitle.trim() || undefined, body, mentions });
+                    setMentions([]);
                     setBbTitle("");
                     setBbBody("");
                   }}

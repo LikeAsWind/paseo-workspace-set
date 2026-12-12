@@ -334,21 +334,24 @@ export default function contribute(server: PluginServerContext) {
 
   });
 
-  server.handle(syncSetContractsRpc, async ({ setId, sessionId }, { paseo }) => {
+  server.handle(syncSetContractsRpc, async ({ setId, sessionId, projectId }, { paseo }) => {
     const state = await readPluginState();
     const set = state.sets.find((s) => s.id === setId);
     if (!set) throw new Error(`Set ${setId} not found`);
     const runtimes = await scopedRuntimes(paseo, setId, sessionId);
     const summary = set.contracts.map(contract => contract.key + ":\n" + contract.body).join("\n");
     const workers = new Set<string>();
+    let queuedTickets = 0;
     for (const runtime of runtimes) {
-    for (const ticket of runtime.store.tickets.open()) {
-      const workspaceId = runtime.store.triggers.get(ticket.origin.triggerId)?.meta.workspaceId;
-      if (!set.members.some(member => member.workspaceId === workspaceId && member.wireEnabled && !member.manuallyStopped)) continue;
-      runtime.engine.note(ticket.id, "共享契约：\n" + (summary || "暂无共享契约"));
-      workers.add(String(workspaceId));
-    }
-    runtime.passes.request();
+      if (runtime.isControl || (projectId && runtime.projectId !== projectId)) continue;
+      for (const ticket of runtime.store.tickets.open()) {
+        const workspaceId = runtime.store.triggers.get(ticket.origin.triggerId)?.meta.workspaceId;
+        if (typeof workspaceId !== "string" || !runtime.allowedWorkspace(workspaceId)) continue;
+        runtime.engine.note(ticket.id, "共享契约：\n" + (summary || "暂无共享契约"));
+        workers.add(workspaceId);
+        queuedTickets++;
+      }
+      runtime.passes.request();
     }
     for (const workspaceId of workers) {
       runtimes[0]?.events?.emit({
@@ -357,7 +360,7 @@ export default function contribute(server: PluginServerContext) {
         summary: `已向 ${set.members.find(member => member.workspaceId === workspaceId)?.alias ?? workspaceId} 的未结束工单广播契约`,
       });
     }
-    return { notifiedWorkers: workers.size };
+    return { notifiedWorkers: workers.size, queuedTickets };
   });
 
   return async () => {

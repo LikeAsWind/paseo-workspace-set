@@ -84,7 +84,7 @@ it("saves contracts without broadcasting and queues the saved snapshot for each 
   const opened = await hooks.get("agent.open.before")({ request: { agentId: "router", metadata: { "workspace-set.setId": "set", "workspace-set/role": "orchestrator" }, tools: [], appendSystemPrompt: [] } }, { paseo });
   expect(opened.appendSystemPrompt[0]).toContain("返回 nextCursor");
   // The existing RPC counts recipient projects, even when each project has multiple tickets.
-  expect(await callRpc("workspace_set.contracts.sync", { setId: "set" })).toEqual({ notifiedWorkers: 1 });
+  expect(await callRpc("workspace_set.contracts.sync", { setId: "set" })).toEqual({ notifiedWorkers: 1, queuedTickets: 2 });
   const events = await call("events", { setId: "set", limit: 100, order: "asc" });
   expect(events.items.filter((event: any) => event.eventType === "contracts.synced")).toMatchObject([
     { source: "contracts", target: "web", projectId: "web", sessionId: runtime.sessionId },

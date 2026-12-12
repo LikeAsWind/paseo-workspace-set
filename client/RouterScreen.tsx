@@ -561,18 +561,18 @@ export function RouterScreen({
                             <Button
                               ui={ui}
                               size="sm"
-                              title="广播"
+                              title={scope.projectId ? "广播至本项目" : "广播至本会话"}
                               accessibilityLabel="广播已保存的共享契约"
                               icon="Send"
                               busy={action.busy === "sync"}
                               disabled={action.busy !== null || activeSet.contracts.length === 0}
                               onPress={() =>
                                 action.run("sync", async () => {
-                                  const { notifiedWorkers } = await syncSetContracts({ setId: activeSet.id, ...scope });
+                                  const { notifiedWorkers, queuedTickets } = await syncSetContracts({ setId: activeSet.id, ...scope });
                                   await loadData();
                                   action.toast.show(
                                     notifiedWorkers > 0
-                                      ? `已为 ${notifiedWorkers} 个项目的未结束工单排队广播`
+                                      ? `已将契约加入 ${notifiedWorkers} 个项目的 ${queuedTickets} 张工单`
                                       : "暂无已连线的未结束工单需要广播",
                                     { variant: notifiedWorkers > 0 ? "success" : "info" },
                                   );

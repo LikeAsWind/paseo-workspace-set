@@ -10,6 +10,7 @@ import { SessionHierarchy } from "./hierarchy";
 import { CollectionSources } from "./collection-sources";
 import { createCoordinator } from "./coordinator";
 import { selectedSession, sessionsOf, sessionView } from "../../shared/sessions";
+import type { BlackboardPost } from "../../shared/events";
 import type { WorkspaceSet, CoordinationSession } from "../../shared/schema";
 import type { SettingsOrigin } from "../superagent/policy.ts";
 
@@ -119,6 +120,20 @@ export async function hierarchyFor(paseo: Paseo, setId: string, sessionId?: stri
 export async function scopedRuntimes(paseo: Paseo, setId: string, sessionId?: string): Promise<PaseoRuntime[]> {
   const root = await runtimeFor(paseo, setId, undefined, sessionId);
   return [...groups.get(setId)!.runtimes.values()].filter(runtime => runtime.sessionId === root.sessionId);
+}
+export async function notifyMentions(paseo: Paseo, post: BlackboardPost) {
+  if (!post.mentions.length) return;
+  const set = await getSetById(post.setId);
+  const session = set && selectedSession(set, post.sessionId);
+  if (!session) return;
+  for (const runtime of await scopedRuntimes(paseo, post.setId, session.id)) {
+    const recipient = runtime.projectId || (runtime.isControl ? "team-coordinator" : "coordinator");
+    if (post.author === recipient || !post.mentions.includes(recipient)) continue;
+    runtime.effects.enqueue("notice", "board:" + post.id, {
+      value: { kind: "blackboard_mention", seq: post.seq, author: post.author, title: post.title, body: post.body },
+      summary: "团队黑板 @" + recipient,
+    });
+  }
 }
 export async function currentState(paseo: Paseo, selection: { sessionId?: string; projectId?: string } = {}) {
   const state = await readPluginState();

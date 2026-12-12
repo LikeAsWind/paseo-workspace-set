@@ -183,6 +183,7 @@ export const syncSetContractsRpc = defineRpc({
   }),
   output: z.object({
     notifiedWorkers: z.number().int(),
+    queuedTickets: z.number().int(),
   }),
 });
 
