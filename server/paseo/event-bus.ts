@@ -147,11 +147,11 @@ export class RuntimeEventBus {
 
   emitDomainEvent(
     event: DomainEvent,
-    ctx: { sessionId?: string; projectId?: string; coordinatorId?: string; workspaceId?: string; agentId?: string },
+    ctx: { sessionId?: string; projectId?: string; coordinatorId?: string; workspaceId?: string; agentId?: string; ticketId?: string; traceId?: string },
   ): RuntimeEventEnvelope | null {
     const meta = DOMAIN_FLOW[event.type];
     const data = event.data as Record<string, unknown>;
-    const ticketId = typeof data.ticketId === "string" ? data.ticketId : undefined;
+    const ticketId = typeof data.ticketId === "string" ? data.ticketId : ctx.ticketId;
     const isErrorOutcome =
       event.type === "ticket.ended" && (data.outcome === "dropped" || data.outcome === "stopped");
     const status: EventStatus = isErrorOutcome ? "warning" : meta.status;
@@ -159,6 +159,7 @@ export class RuntimeEventBus {
     const target = ctx.workspaceId || ctx.agentId || ticketId;
     return this.emit({
       eventType: event.type,
+      traceId: ctx.traceId,
       sessionId: ctx.sessionId,
       projectId: ctx.projectId,
       ticketId,

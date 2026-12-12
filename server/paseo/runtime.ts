@@ -95,6 +95,24 @@ export class PaseoRuntime {
         },
       } });
     this.engine = new Engine({ repo: this.store, scope, policy: () => settingsPolicy(this.store.settings(), scope), outbox,
+      // The event log uses a separate database. Only publish changes that actually committed.
+      emit: event => this.store.afterCommit(() => {
+        if (!this.events) return;
+        const data = event.data;
+        const decision = event.type === "decision.recorded" ? this.store.decisions.get(event.data.decisionId) : undefined;
+        const ticketId = "ticketId" in data ? data.ticketId : decision?.ticketId;
+        const ticket = ticketId ? this.store.tickets.get(ticketId) : undefined;
+        const triggerId = ticket?.origin.triggerId ?? decision?.triggerIds[0] ??
+          ("triggerId" in data ? data.triggerId : "triggerIds" in data ? data.triggerIds[0] : undefined);
+        const meta = triggerId ? this.store.triggers.get(triggerId)?.meta : undefined;
+        const workspaceId = this.projectId ?? (this.isControl ? meta?.selectedProjectId : meta?.workspaceId);
+        this.events.emitDomainEvent(event, {
+          sessionId: this.sessionId, projectId: this.projectId, coordinatorId: this.coordinatorAgentId ?? undefined,
+          workspaceId: typeof workspaceId === "string" ? workspaceId : undefined,
+          ticketId, agentId: ticketId ? this.worker(ticketId)?.agentId : undefined,
+          traceId: typeof meta?.parentTicketId === "string" ? meta.parentTicketId : ticketId ?? triggerId,
+        });
+      }),
       assessor: {
         request: candidate => this.effects.enqueue("assessment", candidate.evalId, { triggerId: candidate.triggers[0]!.id }),
         release: evalId => this.effects.cancel("assessment", evalId),
@@ -431,11 +449,12 @@ export class PaseoRuntime {
       const origin = this.store.triggers.get(ticket.origin.triggerId);
       const workspaceId = typeof origin?.meta.workspaceId === "string" ? origin.meta.workspaceId : this.projectId;
       const isErr = report.state === "failed" || report.state === "blocked";
-      this.options.eventBus?.emit({
+      this.store.afterCommit(() => this.events?.emit({
         eventType: "agent.report",
         sessionId: this.sessionId,
         projectId: this.projectId,
         ticketId,
+        traceId: typeof origin?.meta.parentTicketId === "string" ? origin.meta.parentTicketId : ticketId,
         agentId: this.worker(ticketId)?.agentId,
         coordinatorId: this.coordinatorAgentId ?? undefined,
         source: workspaceId || ticketId,
@@ -444,7 +463,7 @@ export class PaseoRuntime {
         status: report.state === "failed" ? "error" : report.state === "blocked" || report.state === "waiting" ? "warning" : "ok",
         summary: `[${report.state}] ${report.summary.slice(0, 120)}`,
         payload: { state: report.state, summary: report.summary },
-      });
+      }));
       const relay = reportRelay(ticket, report);
       if (relay) this.effects.enqueue("relay", relay.id, { text: relay.text });
       return ticket;

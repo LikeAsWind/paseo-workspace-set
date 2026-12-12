@@ -319,8 +319,14 @@ export default function contribute(server: PluginServerContext) {
     }
     runtime.passes.request();
     }
-    const notified = workers.size;
-    return { notifiedWorkers: notified };
+    for (const workspaceId of workers) {
+      runtimes[0]?.events?.emit({
+        eventType: "contracts.synced", sessionId: runtimes[0].sessionId, projectId: workspaceId,
+        source: "contracts", target: workspaceId, flowKind: "data", status: "ok",
+        summary: `已向 ${set.members.find(member => member.workspaceId === workspaceId)?.alias ?? workspaceId} 的未结束工单广播契约`,
+      });
+    }
+    return { notifiedWorkers: workers.size };
   });
 
   return async () => {

@@ -49,6 +49,25 @@ it("serves an empty overview and sources for a freshly seeded set", async () => 
   expect(sources.settings).toMatchObject({ paused: false, maxWorkers: 1 });
 });
 
+it("shows committed task events only for the correct project and never publishes rolled-back work", async () => {
+  const { call, paseo } = await boot();
+  const { runtimeFor } = await import("../server/paseo/manager");
+  const runtime = await runtimeFor(paseo, "set");
+  const { ticketId } = await call("dispatch", { setId: "set", workspaceId: "web", text: "UI checks" });
+  const events = (projectId: string) => call("events", { setId: "set", sessionId: runtime.sessionId, projectId, limit: 100, order: "asc" });
+  const web = await events("web");
+  expect(web.items).toEqual(expect.arrayContaining([
+    expect.objectContaining({ eventType: "trigger.received", target: "web" }),
+    expect.objectContaining({ eventType: "ticket.created", ticketId, traceId: ticketId, target: "web" }),
+  ]));
+  expect((await events("api")).items).toEqual([]);
+  expect(() => runtime.store.atomic(() => {
+    runtime.engine.stopTicket(ticketId);
+    throw new Error("rollback");
+  })).toThrow("rollback");
+  expect((await events("web")).items.some((item: any) => item.eventType === "ticket.ended")).toBe(false);
+});
+
 it("saves contracts without broadcasting and queues the saved snapshot for each open ticket", async () => {
   const { call, callRpc, paseo, hooks } = await boot();
   const first = await call("dispatch", { setId: "set", workspaceId: "web", text: "First task" });
@@ -61,6 +80,10 @@ it("saves contracts without broadcasting and queues the saved snapshot for each 
   expect(opened.appendSystemPrompt[0]).toContain("返回 nextCursor");
   // The existing RPC counts recipient projects, even when each project has multiple tickets.
   expect(await callRpc("workspace_set.contracts.sync", { setId: "set" })).toEqual({ notifiedWorkers: 1 });
+  const events = await call("events", { setId: "set", limit: 100, order: "asc" });
+  expect(events.items.filter((event: any) => event.eventType === "contracts.synced")).toMatchObject([
+    { source: "contracts", target: "web", projectId: "web", sessionId: runtime.sessionId },
+  ]);
   for (const { ticketId } of [first, second]) expect(runtime.store.tickets.get(ticketId)!.inputs).toContainEqual(expect.objectContaining({ kind: "note", text: "共享契约：\n订单分页:\n返回 nextCursor" }));
 });
 
