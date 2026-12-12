@@ -21,13 +21,13 @@ export function BackBar({
   right?: ReactNode;
 }) {
   return (
-    <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
+    <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 10 }}>
       <Button ui={ui} size="sm" title="返回" icon="ArrowLeft" onPress={onBack} />
-      <View style={{ flex: 1, minWidth: 0 }}>
+      <View style={{ flex: 1, minWidth: 120 }}>
         {eyebrow ? <Text numberOfLines={1} style={ui.eyebrow}>{eyebrow}</Text> : null}
         <Text numberOfLines={1} style={ui.heading}>{title}</Text>
       </View>
-      {right ? <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>{right}</View> : null}
+      {right ? <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 8 }}>{right}</View> : null}
     </View>
   );
 }
@@ -73,7 +73,7 @@ export function Section({ ui, title, count, right, children }: {
 }) {
   return (
     <View style={{ gap: 10 }}>
-      <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+      <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
         <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
           <Text accessibilityRole="header" style={ui.title}>
             {title}
@@ -327,9 +327,9 @@ export function RecordTabBar<T extends string>({
       style={{
         flexDirection: "row",
         flexWrap: "wrap",
-        borderBottomWidth: 1,
-        borderBottomColor: ui.c.border,
-        paddingHorizontal: 8,
+        padding: 4,
+        borderRadius: 12,
+        backgroundColor: ui.c.surface1,
         gap: 4,
       }}
     >
@@ -349,7 +349,8 @@ export function RecordTabBar<T extends string>({
                 flexDirection: "row",
                 alignItems: "center",
                 gap: 6,
-                borderBottomColor: selected ? ui.c.accent : "transparent",
+                borderColor: selected ? ui.c.border : "transparent",
+                backgroundColor: selected ? ui.c.surface0 : "transparent",
               },
             ]}
           >

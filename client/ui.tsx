@@ -1,6 +1,6 @@
 import type { PluginTheme } from "@getpaseo/plugin";
 import { Icon, useToast } from "@getpaseo/plugin/client/ui";
-import { createElement, useCallback, useMemo, useRef, useState, type ReactNode } from "react";
+import { createElement, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   ActivityIndicator,
   Platform,
@@ -14,6 +14,7 @@ import {
   type TextStyle,
   type ViewStyle,
 } from "react-native";
+import { useReducedMotion } from "./tokens";
 import type { WorkspaceMember } from "../shared/schema";
 
 type Variant = "primary" | "secondary" | "ghost" | "danger";
@@ -22,7 +23,7 @@ export type PillTone = "muted" | "neutral" | "success" | "warning" | "danger";
 type BusyKey = string | null;
 type UseUi = typeof useUi;
 // RN types only declare `pressed`; react-native-web also passes `focused`, which draws the focus ring.
-type PressState = { pressed: boolean; focused?: boolean };
+type PressState = { pressed: boolean; focused?: boolean; hovered?: boolean };
 
 const STATUS_TONE = {
   idle: "muted",
@@ -59,174 +60,25 @@ export function memberStatus(member: WorkspaceMember): { label: string; tone: Pi
   return { label: STATUS_LABEL[member.status], tone: STATUS_TONE[member.status] };
 }
 
-/** Injects global CSS3 micro-animations & smooth cubic-bezier transitions on Web once. */
+/** Keep motion scoped to the plugin. Never animate the transforms used to position nodes. */
 export function WebMotionStyles({ ui }: { ui: Ui }) {
   if (Platform.OS !== "web") return null;
-  const css = `
-    @keyframes wsFadeSlide {
-      from { opacity: 0; transform: translateY(6px); }
-      to { opacity: 1; transform: translateY(0); }
+  return createElement("style", null, `
+    @keyframes wsEnter { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: translateY(0); } }
+    @keyframes wsPulse { 50% { opacity: .45; } }
+    @media (prefers-reduced-motion: no-preference) {
+      .ws-modal-enter, .ws-sidebar-enter { animation: wsEnter 180ms ease-out; }
+      .ws-error-pop { animation: wsPulse 360ms ease-out; }
+      .ws-shimmer { animation: wsPulse 1.25s ease-in-out infinite; }
     }
-    @keyframes wsTopologyGlow {
-      0%, 100% { opacity: 0.10; }
-      50% { opacity: 0.15; }
-    }
-    .ws-topology-glow {
-      animation: wsTopologyGlow 12s ease-in-out infinite;
-    }
-    @keyframes wsPulseRing {
-      0% { transform: scale(0.95); opacity: 0.7; }
-      70% { transform: scale(1.65); opacity: 0; }
-      100% { transform: scale(1.65); opacity: 0; }
-    }
-    @keyframes wsShimmer {
-      0% { background-position: -200% 0; }
-      100% { background-position: 200% 0; }
-    }
-    @keyframes wsShake {
-      0%, 100% { transform: translateX(0); }
-      20% { transform: translateX(-4px); }
-      45% { transform: translateX(4px); }
-      70% { transform: translateX(-2px); }
-      85% { transform: translateX(2px); }
-    }
-    .ws-fade-in {
-      animation: wsFadeSlide 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
-    }
-    .ws-shake {
-      animation: wsShake 200ms ease-in-out;
-    }
-    .ws-shimmer {
-      background: linear-gradient(90deg, ${ui.c.surface1} 25%, ${ui.c.surface2} 50%, ${ui.c.surface1} 75%);
-      background-size: 200% 100%;
-      animation: wsShimmer 1.4s ease-in-out infinite;
-    }
-    .ws-pressable:active {
-      transform: scale(0.97);
-      transition: transform 160ms cubic-bezier(0.22, 1, 0.36, 1) !important;
-    }
-    .ws-card-interactive {
-      transition: transform 160ms cubic-bezier(0.22, 1, 0.36, 1),
-                  border-color 160ms ease,
-                  opacity 160ms ease !important;
-    }
-    .ws-card-interactive:hover {
-      transform: translateY(-1px);
-      border-color: ${ui.c.accent} !important;
-    }
-    .ws-card-interactive:focus-visible, .ws-pressable:focus-visible {
+    .ws-theme-root input:focus, .ws-theme-root textarea:focus {
       outline: 2px solid ${ui.c.accent};
-      outline-offset: 2px;
-    }
-    @keyframes wsErrorPop {
-      0% { opacity: 0; transform: scale(0.45) rotate(-8deg); }
-      70% { opacity: 1; transform: scale(1.14) rotate(2deg); }
-      100% { opacity: 1; transform: scale(1) rotate(0deg); }
-    }
-    @keyframes wsIndeterminate {
-      0% { transform: translateX(-100%) scaleX(0.35); }
-      50% { transform: translateX(30%) scaleX(0.65); }
-      100% { transform: translateX(120%) scaleX(0.35); }
-    }
-    @keyframes wsEmptyFloat {
-      0%, 100% { transform: translateY(0); }
-      50% { transform: translateY(-4px); }
-    }
-    @keyframes wsNodeBreathe {
-      0%, 100% { transform: translateY(0); }
-      50% { transform: translateY(-2.5px); }
-    }
-    @keyframes wsEdgeSpin {
-      0% { transform: rotate(0deg); }
-      100% { transform: rotate(360deg); }
-    }
-    @keyframes wsSidebarIn {
-      from { opacity: 0; transform: translateX(-14px); }
-      to { opacity: 1; transform: translateX(0); }
-    }
-    @keyframes wsModalSpring {
-      from { opacity: 0; transform: scale(0.94) translateY(8px); }
-      to { opacity: 1; transform: scale(1) translateY(0); }
-    }
-    @keyframes wsHoverDimRecover {
-      0% { opacity: 1; }
-      30% { opacity: 0.84; }
-      100% { opacity: 1; }
-    }
-    .ws-theme-root {
-      transition: background-color 260ms ease, color 220ms ease, border-color 220ms ease;
-    }
-    .ws-error-pop {
-      animation: wsErrorPop 280ms cubic-bezier(0.34, 1.56, 0.64, 1) both;
-    }
-    .ws-indeterminate-bar {
-      animation: wsIndeterminate 1.35s cubic-bezier(0.4, 0, 0.2, 1) infinite;
-      will-change: transform;
-    }
-    .ws-empty-float {
-      animation: wsEmptyFloat 3.2s ease-in-out infinite;
-    }
-    .ws-node-breathe {
-      animation: wsNodeBreathe 4.2s ease-in-out infinite;
-    }
-    .ws-edge-light::before {
-      content: "";
-      position: absolute;
-      inset: -1px;
-      border-radius: inherit;
-      padding: 1.5px;
-      background: conic-gradient(from 0deg, transparent 0%, ${ui.c.accent} 20%, transparent 40%);
-      -webkit-mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
-      -webkit-mask-composite: xor;
-      mask-composite: exclude;
-      pointer-events: none;
-      opacity: 0.72;
-    }
-    .ws-sidebar-enter {
-      animation: wsSidebarIn 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
-    }
-    .ws-modal-enter {
-      animation: wsModalSpring 240ms cubic-bezier(0.34, 1.36, 0.64, 1) both;
-      backdrop-filter: blur(12px);
-    }
-    .ws-hover-dim:hover {
-      animation: wsHoverDimRecover 280ms ease;
-    }
-    .ws-card-interactive {
-      position: relative;
-    }
-    .ws-card-interactive::after {
-      content: "";
-      position: absolute;
-      inset: 0;
-      border-radius: inherit;
-      opacity: 0;
-      pointer-events: none;
-      filter: drop-shadow(0 6px 14px ${ui.c.accent}33);
-      transition: opacity 180ms ease;
-    }
-    .ws-card-interactive:hover::after {
-      opacity: 1;
-    }
-    .ws-liquid-glass {
-      backdrop-filter: blur(14px) saturate(1.28);
-      -webkit-backdrop-filter: blur(14px) saturate(1.28);
-      transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1);
+      outline-offset: 1px;
     }
     @media (prefers-reduced-motion: reduce) {
-      .ws-fade-in, .ws-shake, .ws-shimmer, .ws-card-interactive,
-      .ws-pressable, .ws-error-pop, .ws-indeterminate-bar,
-      .ws-empty-float, .ws-node-breathe, .ws-sidebar-enter, .ws-modal-enter,
-      .ws-hover-dim, .ws-theme-root, .ws-liquid-glass, .ws-topology-glow {
-        animation: none !important;
-        transition: none !important;
-      }
-      .ws-card-interactive:hover, .ws-pressable:active {
-        transform: none !important;
-      }
+      .ws-theme-root *, .ws-theme-root *::after { transition: none !important; animation: none !important; }
     }
-  `;
-  return createElement("style", { key: "ws-web-motion" }, css);
+  `);
 }
 
 /** Theme-coloured styles shared by every Workspace Set surface. Recreated when the theme or layout changes. */
@@ -234,11 +86,11 @@ export function useUi(theme: PluginTheme, layout: { compact: boolean; platform: 
   const c = theme.colors;
   const { compact, platform } = layout;
   return useMemo(() => {
-    const body = { color: c.foreground, fontSize: 14, lineHeight: 20 } satisfies TextStyle;
-    const control = { minHeight: compact ? 44 : 36, borderRadius: 10 };
+    const body = { color: c.foreground, fontSize: 13, lineHeight: 20 } satisfies TextStyle;
+    const control = { minHeight: compact ? 44 : 36, borderRadius: 9 };
     const webTransition =
       Platform.OS === "web"
-        ? ({ transitionProperty: "all", transitionDuration: "180ms", transitionTimingFunction: "cubic-bezier(0.22, 1, 0.36, 1)" } as unknown as ViewStyle)
+        ? ({ transitionProperty: "background-color, border-color, opacity, color", transitionDuration: "140ms", transitionTimingFunction: "cubic-bezier(0.22, 1, 0.36, 1)" } as unknown as ViewStyle)
         : {};
     return {
       c,
@@ -263,7 +115,7 @@ export function useUi(theme: PluginTheme, layout: { compact: boolean; platform: 
       hint: { color: c.foregroundMuted, fontSize: 12, lineHeight: 17 } satisfies TextStyle,
       error: { color: c.statusDanger, fontSize: 12, lineHeight: 16 } satisfies TextStyle,
       card: {
-        backgroundColor: c.surface1,
+        backgroundColor: c.surface0,
         borderColor: c.border,
         borderWidth: 1,
         borderRadius: 12,
@@ -277,7 +129,7 @@ export function useUi(theme: PluginTheme, layout: { compact: boolean; platform: 
         ...webTransition,
       } satisfies ViewStyle,
       inset: {
-        backgroundColor: c.surface0,
+        backgroundColor: c.surface1,
         borderColor: c.border,
         borderWidth: 1,
         borderRadius: 10,
@@ -288,7 +140,7 @@ export function useUi(theme: PluginTheme, layout: { compact: boolean; platform: 
         ...control,
         borderWidth: 1,
         borderColor: c.border,
-        backgroundColor: c.surface2,
+        backgroundColor: c.surface1,
         color: c.foreground,
         paddingHorizontal: 12,
         paddingVertical: 8,
@@ -308,18 +160,18 @@ export function useUi(theme: PluginTheme, layout: { compact: boolean; platform: 
           ...webTransition,
         } satisfies ViewStyle,
         sm: {
-          minHeight: compact ? 38 : 30,
+          minHeight: compact ? 40 : 32,
           paddingHorizontal: 10,
           borderRadius: 8,
         } satisfies ViewStyle,
         label: { fontSize: 13, fontWeight: "500" } satisfies TextStyle,
         primary: { backgroundColor: c.accent, borderColor: c.accent } satisfies ViewStyle,
         primaryText: { color: c.accentForeground } satisfies TextStyle,
-        secondary: { backgroundColor: c.surface2, borderColor: c.border } satisfies ViewStyle,
+        secondary: { backgroundColor: c.surface0, borderColor: c.border } satisfies ViewStyle,
         secondaryText: { color: c.foreground } satisfies TextStyle,
         ghost: { backgroundColor: "transparent", borderColor: "transparent" } satisfies ViewStyle,
         ghostText: { color: c.foreground } satisfies TextStyle,
-        danger: { backgroundColor: "transparent", borderColor: c.statusDanger } satisfies ViewStyle,
+        danger: { backgroundColor: c.surface0, borderColor: c.border } satisfies ViewStyle,
         dangerText: { color: c.statusDanger } satisfies TextStyle,
         pressed: { opacity: 0.72, transform: [{ scale: 0.98 }] } satisfies ViewStyle,
         // Same ring as the host controls: it keeps keyboard focus visible.
@@ -339,15 +191,10 @@ export function useUi(theme: PluginTheme, layout: { compact: boolean; platform: 
         ...webTransition,
       } satisfies ViewStyle,
       chipText: { fontSize: 13, fontWeight: "500" } satisfies TextStyle,
-      tab: { paddingHorizontal: 14, paddingVertical: compact ? 12 : 10, borderBottomWidth: 2, ...webTransition } satisfies ViewStyle,
-      tabText: { fontSize: 14 } satisfies TextStyle,
-      // Same-colour text and border: a tinted background would drop below 4.5:1 in dark themes.
+      tab: { flexDirection: "row", gap: 6, alignItems: "center", paddingHorizontal: compact ? 10 : 14, minHeight: compact ? 42 : 36, borderRadius: 9, borderWidth: 1, borderColor: "transparent", ...webTransition } satisfies ViewStyle,
+      tabText: { fontSize: 13 } satisfies TextStyle,
       pill: {
-        muted: { color: c.foregroundMuted, border: c.border },
-        neutral: { color: c.foreground, border: c.foregroundMuted },
-        success: { color: c.statusSuccess, border: c.statusSuccess },
-        warning: { color: c.statusWarning, border: c.statusWarning },
-        danger: { color: c.statusDanger, border: c.statusDanger },
+        muted: c.foregroundMuted, neutral: c.foreground, success: c.statusSuccess, warning: c.statusWarning, danger: c.statusDanger,
       },
     };
   }, [c, compact, platform]);
@@ -418,8 +265,9 @@ export function Press({
       onLayout={onLayout}
       onHoverIn={onHoverIn}
       onHoverOut={onHoverOut}
-      style={({ pressed, focused }: PressState) => [
+      style={({ pressed, focused, hovered }: PressState) => [
         style,
+        hovered && !disabled && { opacity: 0.84 },
         pressed && !disabled && ui.button.pressed,
         focused && !disabled && ui.button.focused,
       ]}
@@ -631,22 +479,25 @@ export function Pill({
   label: string;
   icon?: string;
 }) {
-  const look = ui.pill[tone];
+  const ink = ui.pill[tone];
+  const status = tone !== "neutral" && tone !== "muted";
   return (
     <View
       style={{
         flexDirection: "row",
         alignItems: "center",
         gap: 4,
-        paddingHorizontal: 8,
+        maxWidth: "100%",
+        paddingHorizontal: 7,
         paddingVertical: 3,
-        borderRadius: 999,
-        borderWidth: 1,
-        borderColor: look.border,
+        borderRadius: 6,
+        backgroundColor: ui.c.surface2,
       }}
     >
-      {icon ? <Glyph name={icon} size={11} color={look.color} /> : null}
-      <Text style={{ color: look.color, fontSize: 11, lineHeight: 15, fontWeight: "600" }}>
+      {icon ? <Glyph name={icon} size={11} color={ink} /> : status ? (
+        <View style={{ backgroundColor: ink, height: 6, width: 6, borderRadius: 3 }} />
+      ) : null}
+      <Text numberOfLines={1} style={{ flexShrink: 1, color: tone === "muted" ? ui.c.foregroundMuted : ui.c.foreground, fontSize: 11, lineHeight: 15, fontWeight: "500" }}>
         {label}
       </Text>
     </View>
@@ -678,14 +529,14 @@ export function StatTile({
           ? ui.c.statusSuccess
           : ui.c.foreground;
   return (
-    <View style={[ui.card, { flex: 1, minWidth: 132, padding: 14, gap: 4 }]}>
+    <View style={[ui.card, { flex: 1, minWidth: 132, padding: 16, gap: 7 }]}>
       <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 6 }}>
         <Text style={ui.label}>{label}</Text>
         {icon ? <Glyph name={icon} size={14} color={ui.c.foregroundMuted} /> : null}
       </View>
-      <Text style={{ color, fontSize: 22, lineHeight: 28, fontWeight: "700", fontVariant: ["tabular-nums"] }}>
-        {value}
-      </Text>
+      {typeof value === "number" ? (
+        <AnimatedNumber value={value} style={{ ...ui.hero, color, fontVariant: ["tabular-nums"] }} />
+      ) : <Text style={[ui.hero, { color }]}>{value}</Text>}
       {hint ? <Text numberOfLines={1} style={ui.hint}>{hint}</Text> : null}
     </View>
   );
@@ -786,29 +637,27 @@ export function useAction() {
 
 export function AnimatedNumber({ value, style }: { value: number; style?: StyleProp<TextStyle> }) {
   const [display, setDisplay] = useState(value);
-  const prevRef = useRef(value);
-  useMemo(() => {
-    if (Platform.OS !== "web" || typeof globalThis.requestAnimationFrame !== "function") {
-      prevRef.current = value;
+  const previous = useRef(value);
+  const reduced = useReducedMotion();
+  useEffect(() => {
+    const start = previous.current;
+    if (reduced || Platform.OS !== "web" || !globalThis.requestAnimationFrame || start === value) {
+      previous.current = value;
+      setDisplay(value);
       return;
     }
-    const start = prevRef.current;
-    const diff = value - start;
-    if (diff === 0) return;
     const startedAt = Date.now();
-    const duration = 260;
-    let raf = 0;
+    let frame = 0;
     const step = () => {
-      const t = Math.min(1, (Date.now() - startedAt) / duration);
-      const eased = 1 - Math.pow(1 - t, 3);
-      setDisplay(Math.round(start + diff * eased));
-      if (t < 1) raf = globalThis.requestAnimationFrame(step);
-      else prevRef.current = value;
+      const t = Math.min(1, (Date.now() - startedAt) / 260);
+      previous.current = Math.round(start + (value - start) * (1 - (1 - t) ** 3));
+      setDisplay(previous.current);
+      if (t < 1) frame = globalThis.requestAnimationFrame(step);
     };
-    raf = globalThis.requestAnimationFrame(step);
-    return () => globalThis.cancelAnimationFrame?.(raf);
-  }, [value]);
-  return <Text style={style}>{Platform.OS === "web" ? display : value}</Text>;
+    frame = globalThis.requestAnimationFrame(step);
+    return () => globalThis.cancelAnimationFrame?.(frame);
+  }, [value, reduced]);
+  return <Text style={style}>{reduced || Platform.OS !== "web" ? value : display}</Text>;
 }
 
 export function SkeletonBlock({ ui, height = 18, width = "100%" }: { ui: Ui; height?: number; width?: number | `${number}%` }) {
@@ -829,14 +678,12 @@ export function ProgressBar({ ui, progress, tone = "accent" }: { ui: Ui; progres
   const clamped = Math.max(0, Math.min(1, progress));
   const color = tone === "success" ? ui.c.statusSuccess : tone === "warning" ? ui.c.statusWarning : tone === "danger" ? ui.c.statusDanger : ui.c.accent;
   return (
-    <View style={{ height: 4, width: "100%", borderRadius: 999, backgroundColor: ui.c.surface2, overflow: "hidden" }}>
+    <View accessibilityRole="progressbar" accessibilityValue={{ min: 0, max: 100, now: Math.round(clamped * 100) }} style={{ height: 4, width: "100%", borderRadius: 999, backgroundColor: ui.c.border, overflow: "hidden" }}>
       <View
         style={{
           height: "100%",
-          width: "100%",
           backgroundColor: color,
-          transformOrigin: "left center",
-          transform: [{ scaleX: clamped }],
+          width: `${clamped * 100}%`,
         } as ViewStyle}
       />
     </View>
@@ -966,7 +813,7 @@ export function EmptyIllustration({
       }}
     >
       {Platform.OS === "web" ? (
-        <View {...({ className: "ws-empty-float" } as object)}>
+        <View>
           {createElement(
             "svg",
             { width: 64, height: 48, viewBox: "0 0 64 48", style: { display: "block" } },

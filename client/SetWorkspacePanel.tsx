@@ -3,6 +3,7 @@ import { ScrollView } from "@getpaseo/plugin/client/ui";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Platform, Text, View } from "react-native";
 import { listStateRpc, toggleWireRpc } from "../shared/rpc";
+import { selectedSession } from "../shared/sessions";
 import type { PluginState } from "../shared/schema";
 import { DispatchModal } from "./ActionModals";
 import { DeleteSetModal } from "./DeleteSetModal";
@@ -111,6 +112,7 @@ export function SetWorkspacePanel({ theme, layout, navigation, openScreen }: Plu
     );
   }
 
+  const session = selectedSession(activeSet, activeSet.selectedSessionId);
   const pendingAttentions = activeSet.attentions.filter((a) => a.status === "pending");
   const focusHost = Boolean(navigation?.supportsFocusHost);
 
@@ -120,13 +122,19 @@ export function SetWorkspacePanel({ theme, layout, navigation, openScreen }: Plu
         <WebMotionStyles ui={ui} />
         <View style={{ padding, gap: 10, borderBottomWidth: 1, borderBottomColor: ui.c.border }}>
           <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
-            <Text numberOfLines={1} style={[ui.title, { flex: 1 }]}>{activeSet.name}</Text>
-            <Pill ui={ui} tone={activeSet.orchestratorAgentId ? "success" : "warning"} label={activeSet.orchestratorAgentId ? "已协调" : "未绑定"} />
+            <View style={{ padding: 7, borderRadius: 9, backgroundColor: ui.c.accent }}>
+              <Glyph name="Layers" size={16} color={ui.c.accentForeground} />
+            </View>
+            <View style={{ flex: 1, gap: 2 }}>
+              <Text numberOfLines={1} style={ui.title}>{activeSet.name}</Text>
+              <Text numberOfLines={1} style={ui.hint}>{session?.name || "未创建协调会话"}</Text>
+            </View>
+            <Pill ui={ui} tone={activeSet.orchestratorAgentId ? "success" : "warning"} label={activeSet.orchestratorAgentId ? "已绑定" : "未绑定"} />
           </View>
           <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
-            <Button ui={ui} size="sm" title="打开主工作台" variant="primary" icon="Waypoints" onPress={() => openScreen?.({ screenId: "workspace-set-router" })} />
-            <Button ui={ui} size="sm" title="派发任务" icon="Send" onPress={() => setDispatchOpen(true)} />
-            <Button ui={ui} size="sm" title="刷新" icon="RefreshCw" variant="ghost" onPress={() => action.run("refresh", refresh)} />
+            <Button ui={ui} size="sm" title="主工作台" icon="Waypoints" disabled={!openScreen} onPress={() => openScreen?.({ screenId: "workspace-set-router" })} />
+            {session ? <Button ui={ui} size="sm" title="派发任务" variant="primary" icon="Send" onPress={() => setDispatchOpen(true)} /> : null}
+            <Button ui={ui} size="sm" title="刷新" icon="RefreshCw" variant="ghost" busy={action.busy === "refresh"} onPress={() => action.run("refresh", refresh)} />
           </View>
         </View>
 
@@ -140,21 +148,30 @@ export function SetWorkspacePanel({ theme, layout, navigation, openScreen }: Plu
           ) : null}
 
           <View style={{ gap: 8 }}>
-            <Text style={ui.eyebrow}>成员仓库状态（{activeSet.members.length}）</Text>
+            <SectionHeader ui={ui} title="项目" count={activeSet.members.length} />
             {activeSet.members.map((m) => {
               const status = memberStatus(m);
+              const coordinator = session?.projects[m.workspaceId];
               return (
                 <View key={m.workspaceId} style={[ui.card, { padding: 12, gap: 6 }]}>
                   <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 6 }}>
                     <Text numberOfLines={1} style={[ui.bodyStrong, { flex: 1 }]}>{m.alias}</Text>
                     <Pill ui={ui} tone={status.tone} label={status.label} />
                   </View>
-                  <Text numberOfLines={2} style={ui.hint}>{m.lastReport || "等待派发"}</Text>
+                  {session?.mode === "collection" ? (
+                    <Text style={ui.hint}>项目协调器 · {coordinator ? "已创建" : m.wireEnabled ? "待委派" : "路由已停用"}</Text>
+                  ) : null}
+                  {m.lastReport ? <Text numberOfLines={2} style={ui.hint}>{m.lastReport}</Text> : null}
                   <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+                    {coordinator && navigation?.openAgent ? (
+                      <Button ui={ui} size="sm" title="项目协调器" icon="Network"
+                        onPress={() => navigation.openAgent?.({ agentId: coordinator, focusHost })} />
+                    ) : null}
                     <Press
                       ui={ui}
                       role="button"
-                      label={`打开 ${m.alias}`}
+                      disabled={m.workerAgentId ? !navigation?.openAgent : !navigation?.openWorkspace}
+                      label={`打开 ${m.alias} ${m.workerAgentId ? "Worker" : "目录"}`}
                       onPress={() => {
                         if (m.workerAgentId) navigation?.openAgent?.({ agentId: m.workerAgentId, focusHost });
                         else if (navigation?.openWorkspace) void action.run("open-project", async () => {
@@ -164,7 +181,7 @@ export function SetWorkspacePanel({ theme, layout, navigation, openScreen }: Plu
                       }}
                       style={{ flexDirection: "row", alignItems: "center", gap: 4, minHeight: 30 }}
                     >
-                      <Text style={[ui.button.label, { color: ui.c.accent }]}>{m.workerAgentId ? "打开对话" : "打开目录"}</Text>
+                      <Text style={[ui.button.label, { color: ui.c.accent }]}>{m.workerAgentId ? "打开 Worker" : "打开目录"}</Text>
                       <Glyph name="ArrowUpRight" size={14} color={ui.c.accent} />
                     </Press>
                     <Button

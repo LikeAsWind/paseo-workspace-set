@@ -355,19 +355,21 @@ export function SetPicker({
             alignItems: "center",
             justifyContent: "space-between",
             gap: 10,
-            paddingHorizontal: 12,
-            paddingVertical: 8,
-            minHeight: 38,
-            maxWidth: ui.compact ? undefined : 380,
+            borderWidth: 0,
+            paddingVertical: 4,
+            minHeight: 40,
+            maxWidth: "100%",
           },
         ]}
       >
         <View style={{ flexDirection: "row", alignItems: "center", gap: 8, flex: 1, minWidth: 0 }}>
-          <Glyph name="Layers" size={15} color={ui.c.accent} />
-          <Text numberOfLines={1} style={[ui.bodyStrong, { flexShrink: 1 }]}>
+          <View style={{ backgroundColor: ui.c.accent, padding: 8, borderRadius: 10 }}>
+            <Glyph name="Layers" size={17} color={ui.c.accentForeground} />
+          </View>
+          <Text numberOfLines={1} style={[ui.compact ? ui.title : ui.heading, { flexShrink: 1 }]}>
             {current.name}
           </Text>
-          <Pill ui={ui} tone="muted" label={`${(current.collectionMembers ?? current.members).length} 项目`} />
+          {!ui.compact ? <Pill ui={ui} tone="muted" label={`${(current.collectionMembers ?? current.members).length} 项目`} /> : null}
         </View>
         <Glyph name="ChevronDown" size={15} color={ui.c.foregroundMuted} />
       </Press>

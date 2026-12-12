@@ -80,23 +80,20 @@ export function SessionPicker({ ui, set, scope, onSelect, onCreated, onUpdated, 
     scope: { sessionId: session.id, projectId: project.id },
   }))] : [];
 
-  return <View style={[ui.card, { padding: 14, gap: 12 }]}>
-    <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
-      <Text style={ui.title}>协调会话</Text>
-      {session ? <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
-        <Button ui={ui} size="sm" title={settingsOpen ? "收起会话设置" : "会话设置"} icon="Settings2" variant="ghost" onPress={() => setSettingsOpen(open => !open)} />
-        <Button ui={ui} size="sm" title="新建会话" icon="Plus" disabled={action.busy !== null} onPress={() => setCreating(true)} />
-      </View> : null}
-    </View>
+  return <View style={{ gap: 8 }}>
     {session ? <>
-      <View style={{ flexDirection: ui.compact ? "column" : "row", gap: 10 }}>
-        <View style={{ flex: 1, minWidth: 0, gap: 5 }}>
-          <Text style={ui.label}>当前会话</Text>
+      <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 8 }}>
+        <View style={{ flex: 1.25, minWidth: 138, gap: 4 }}>
+          <Text style={ui.label}>协调会话</Text>
           <SelectionField ui={ui} value={session.name} icon="MessagesSquare" onPress={sessions.length > 1 ? () => setPicker("session") : undefined} accessibilityLabel={`切换会话，当前为 ${session.name}`} />
         </View>
-        <View style={{ flex: 1, minWidth: 0, gap: 5 }}>
+        <View style={{ flex: 1, minWidth: 122, gap: 4 }}>
           <Text style={ui.label}>查看范围</Text>
           <SelectionField ui={ui} value={scopeLabel} icon="Network" onPress={projects.length > 0 ? () => setPicker("scope") : undefined} accessibilityLabel={`切换查看范围，当前为 ${scopeLabel}`} />
+        </View>
+        <View style={{ flexDirection: "row", gap: 6, alignSelf: "flex-end", alignItems: "center", minHeight: 36 }}>
+          <Button ui={ui} size="sm" title={settingsOpen ? "收起设置" : "会话设置"} icon="Settings2" variant="ghost" onPress={() => setSettingsOpen(open => !open)} />
+          <Button ui={ui} size="sm" title="新建会话" icon="Plus" disabled={action.busy !== null} onPress={() => setCreating(true)} />
         </View>
       </View>
       {settingsOpen ? (
@@ -115,7 +112,7 @@ export function SessionPicker({ ui, set, scope, onSelect, onCreated, onUpdated, 
       ) : null}
     </> : (
       <View style={{ alignItems: "flex-start", gap: 10 }}>
-        <Text style={ui.hint}>这个集合还没有协调会话。创建后即可从调度拓扑派发任务。</Text>
+        <Text style={ui.hint}>创建协调会话后，即可向团队派发任务。</Text>
         <Button ui={ui} title="创建协调会话" icon="Plus" variant="primary" onPress={() => setCreating(true)} />
       </View>
     )}
@@ -152,7 +149,7 @@ export function SessionPicker({ ui, set, scope, onSelect, onCreated, onUpdated, 
 function SelectionField({ ui, value, icon, accessibilityLabel, onPress }: {
   ui: Ui; value: string; icon: string; accessibilityLabel: string; onPress?: () => void;
 }) {
-  const style = [ui.inset, { flexDirection: "row" as const, alignItems: "center" as const, minHeight: 40, paddingHorizontal: 10, gap: 8 }];
+  const style = [ui.inset, { flexDirection: "row" as const, alignItems: "center" as const, minHeight: ui.compact ? 42 : 36, paddingHorizontal: 10, gap: 8 }];
   const content = <>
     <Glyph name={icon} size={15} color={ui.c.accent} />
     <Text numberOfLines={1} style={[ui.bodyStrong, { flex: 1, minWidth: 0 }]}>{value}</Text>

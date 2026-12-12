@@ -62,14 +62,14 @@ type NavTab = "routing" | "overview" | "tickets" | "threads" | "decisions" | "so
 type Detail = { kind: "thread"; key: string; title: string; projectId?: string } | { kind: "ticket"; id: string; title: string };
 type SearchResult = { type: "thread" | "ticket" | "trigger"; ref: string; title: string };
 
-const NAV_TABS: Array<[NavTab, string]> = [
-  ["routing", "调度拓扑"],
-  ["overview", "运行总览"],
-  ["tickets", "工单"],
-  ["threads", "消息线程"],
-  ["decisions", "路由记录"],
-  ["sources", "监听"],
-  ["settings", "设置"],
+const NAV_TABS: Array<[NavTab, string, string]> = [
+  ["routing", "调度拓扑", "Waypoints"],
+  ["overview", "运行总览", "LayoutDashboard"],
+  ["tickets", "工单", "Ticket"],
+  ["threads", "消息线程", "MessagesSquare"],
+  ["decisions", "路由记录", "Route"],
+  ["sources", "监听", "Radio"],
+  ["settings", "设置", "Settings2"],
 ];
 
 export function RouterScreen({
@@ -111,6 +111,7 @@ export function RouterScreen({
   const [sync, setSync] = useState<"loading" | "ok" | "error">("loading");
   const [liveEvents, setLiveEvents] = useState<RuntimeEventEnvelope[]>([]);
   const visible = usePageVisible();
+  const [manageOpen, setManageOpen] = useState(false);
 
   const [editorOpen, setEditorOpen] = useState(false);
   const [editingCurrent, setEditingCurrent] = useState(false);
@@ -152,6 +153,7 @@ export function RouterScreen({
   const hasSession = Boolean(activeSet?.selectedSessionId && !activeSet.deletion);
   useEffect(() => {
     latestSeqRef.current = null;
+    setManageOpen(false);
     setTopoMode("live");
     setLiveEvents([]);
     setSync("loading");
@@ -237,10 +239,10 @@ export function RouterScreen({
 
   const containerStyle = {
     width: "100%" as const,
-    maxWidth: 1180,
+    maxWidth: 1480,
     alignSelf: "center" as const,
-    padding: ui.compact ? 16 : 28,
-    gap: 20,
+    padding: ui.compact ? 12 : 24,
+    gap: 14,
   };
 
   const detail = stack.at(-1) ?? null;
@@ -310,6 +312,16 @@ export function RouterScreen({
   const keyError = contractSubmitted && !contractKey.trim() ? "请输入契约名称。" : "";
   const bodyError = contractSubmitted && !contractBody.trim() ? "请输入契约内容。" : "";
 
+  const searchBar = hasSession ? (
+    <View style={[ui.inset, { flexDirection: "row", alignItems: "center", gap: 6, paddingHorizontal: 10, minWidth: ui.compact ? undefined : 276 }]}>
+      <Glyph name="Search" size={15} color={ui.c.foregroundMuted} />
+      <TextInput accessibilityLabel="全局搜索" placeholder="搜索工单、会话或消息"
+        placeholderTextColor={ui.c.foregroundMuted} value={query} onChangeText={setQuery}
+        style={[ui.input, { flex: 1, borderWidth: 0, paddingHorizontal: 2 }]} />
+      {query ? <Button ui={ui} size="sm" title="清除" variant="ghost" onPress={() => { setQuery(""); setResults(null); }} /> : null}
+    </View>
+  ) : null;
+
   const searchRows: SearchResult[] = results
     ? [
         ...results.tickets.map((ticket) => ({ type: "ticket" as const, ref: ticket.id, title: ticket.title })),
@@ -354,28 +366,49 @@ export function RouterScreen({
           </View>
         ) : (
           <>
-            <View
-              style={{
-                flexDirection: ui.compact ? "column" : "row",
-                justifyContent: "space-between",
-                alignItems: ui.compact ? "stretch" : "flex-end",
-                gap: 14,
-              }}
-            >
-              <View style={{ gap: 4, flex: 1 }}>
-                <Text style={ui.eyebrow}>多项目协同调度台</Text>
-                <Text accessibilityRole="header" style={ui.hero}>
-                  {activeSet ? activeSet.name : "协同工作台"}
-                </Text>
-              </View>
-              <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
-                <Button ui={ui} size="sm" title="刷新状态" icon="RefreshCw" busy={action.busy === "refresh"} disabled={action.busy !== null} onPress={() => action.run("refresh", loadData)} />
-                <Button ui={ui} size="sm" title="新建团队" icon="Plus" onPress={() => openEditor(false)} />
-                {activeSet ? (
-                  <>
+            {activeSet ? (
+              <>
+                <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 8 }}>
+                  <View style={{ flex: 1, minWidth: ui.compact ? 150 : 225, alignItems: "flex-start" }}>
+                  <SetPicker
+                    ui={ui}
+                    sets={state.sets}
+                    activeSetId={activeSet.id}
+                    disabled={action.busy !== null}
+                    onCreate={() => openEditor(false)}
+                    onSelect={(nextSetId) =>
+                      action.run("activate", async () => {
+                        ++loadVersion.current; setScope({});
+                        setState(await setActiveSet({ setId: nextSetId }));
+                        setStack([]);
+                      })
+                    }
+                  />
+                  </View>
+                  {!ui.compact ? searchBar : null}
+                  <Button ui={ui} size="sm" title="管理" icon="Settings2" variant={manageOpen ? "secondary" : "ghost"}
+                    onPress={() => setManageOpen(open => !open)} />
+                  {hasSession ? (
+                    <Button
+                      ui={ui}
+                      size="sm"
+                      title="派发任务"
+                      disabled={!!scope.projectId}
+                      variant="primary"
+                      icon="Send"
+                      onPress={() => {
+                        setDispatchTargetId(undefined);
+                        setDispatchOpen(true);
+                      }}
+                    />
+                  ) : null}
+                </View>
+                {manageOpen ? (
+                  <View style={[ui.inset, { padding: 10, flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 8 }]}>
+                    <Button ui={ui} size="sm" title="刷新状态" icon="RefreshCw" busy={action.busy === "refresh"} disabled={action.busy !== null} onPress={() => action.run("refresh", loadData)} />
+                    <Button ui={ui} size="sm" title="新建团队" icon="Plus" onPress={() => openEditor(false)} />
                     <Button ui={ui} size="sm" title="编辑团队" icon="Pencil" disabled={!!activeSet.deletion} onPress={() => openEditor(true)} />
-                    <Button ui={ui} size="sm" title={activeSet.deletion ? "重试删除" : "删除团队"} icon="Trash2" variant="danger" onPress={() => setDeleteOpen(true)} />
-                    {hasSession ? <>
+                    {hasSession ? (
                     <Button
                       ui={ui}
                       size="sm"
@@ -392,71 +425,16 @@ export function RouterScreen({
                         })
                       }
                     />
-                    <Button
-                      ui={ui}
-                      size="sm"
-                      title="派发任务"
-                      disabled={!!scope.projectId}
-                      variant="primary"
-                      icon="Send"
-                      onPress={() => {
-                        setDispatchTargetId(undefined);
-                        setDispatchOpen(true);
-                      }}
-                    />
-                    </> : null}
-                  </>
-                ) : null}
-              </View>
-            </View>
-
-            {activeSet?.deletion ? (
-              <View style={{ gap: 14 }}>
-                <Notice ui={ui} title="集合删除尚未完成" icon="CircleAlert" danger message={activeSet.deletion.error || "集合已停用，正在清理所属运行；请稍后刷新。"}>
-                  <Button ui={ui} title="重试删除" variant="danger" onPress={() => setDeleteOpen(true)} />
-                </Notice>
-                <SetPicker ui={ui} sets={state.sets} activeSetId={activeSet.id} disabled={false} onCreate={() => openEditor(false)} onSelect={nextSetId => action.run("activate", async () => { ++loadVersion.current; setScope({}); setState(await setActiveSet({ setId: nextSetId })); setStack([]); })} />
-              </View>
-            ) : activeSet ? (
-              <>
-                {/* Set Switcher + Search */}
-                <View
-                  style={{
-                    flexDirection: ui.compact ? "column" : "row",
-                    alignItems: ui.compact ? "stretch" : "center",
-                    justifyContent: "space-between",
-                    gap: 10,
-                  }}
-                >
-                  <SetPicker
-                    ui={ui}
-                    sets={state.sets}
-                    activeSetId={activeSet.id}
-                    disabled={action.busy !== null}
-                    onCreate={() => openEditor(false)}
-                    onSelect={(nextSetId) =>
-                      action.run("activate", async () => {
-                        ++loadVersion.current; setScope({});
-                        setState(await setActiveSet({ setId: nextSetId }));
-                        setStack([]);
-                      })
-                    }
-                  />
-                  {hasSession ? <View style={{ flexDirection: "row", alignItems: "center", gap: 6, minWidth: ui.compact ? undefined : 270 }}>
-                    <TextInput
-                      accessibilityLabel="全局搜索"
-                      placeholder="搜索工单、会话、消息或 #12…"
-                      placeholderTextColor={ui.c.foregroundMuted}
-                      value={query}
-                      onChangeText={setQuery}
-                      style={[ui.input, { flex: 1 }]}
-                    />
-                    {query ? (
-                      <Button ui={ui} size="sm" title="清除" variant="ghost" onPress={() => { setQuery(""); setResults(null); }} />
                     ) : null}
-                  </View> : null}
-                </View>
-
+                    <Button ui={ui} size="sm" title={activeSet.deletion ? "重试删除" : "删除团队"} icon="Trash2" variant="danger" onPress={() => setDeleteOpen(true)} />
+                  </View>
+                ) : null}
+                {ui.compact ? searchBar : null}
+                {activeSet.deletion ? (
+                  <Notice ui={ui} title="团队删除尚未完成" icon="CircleAlert" danger message={activeSet.deletion.error || "团队已停用，正在清理所属运行。"}>
+                    <Button ui={ui} title="重试删除" variant="danger" onPress={() => setDeleteOpen(true)} />
+                  </Notice>
+                ) : <>
                 <SessionPicker
                   key={activeSet.id}
                   ui={ui}
@@ -507,40 +485,22 @@ export function RouterScreen({
                   </View>
                 ) : null}
 
-                {/* Single Unified Navigation Tabs */}
-                <View
-                  accessibilityRole="tablist"
-                  style={{
-                    flexDirection: "row",
-                    flexWrap: "wrap",
-                    borderBottomWidth: 1,
-                    borderBottomColor: ui.c.border,
-                    gap: 4,
-                  }}
-                >
-                  {NAV_TABS.map(([id, label]) => {
-                    const selected = nav === id;
-                    return (
-                      <Press
-                        key={id}
-                        ui={ui}
-                        role="tab"
-                        state={{ selected }}
-                        onPress={() => setNav(id)}
-                        style={[ui.tab, { borderBottomColor: selected ? ui.c.accent : "transparent" }]}
-                      >
-                        <Text
-                          style={[
-                            ui.tabText,
-                            { color: selected ? ui.c.foreground : ui.c.foregroundMuted, fontWeight: selected ? "600" : "500" },
-                          ]}
-                        >
-                          {label}
-                        </Text>
-                      </Press>
-                    );
-                  })}
-                </View>
+                <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ flexGrow: 0 }}
+                  contentContainerStyle={{ flexGrow: 1 }}>
+                  <View accessibilityRole="tablist" style={{ flexDirection: "row", alignItems: "center", gap: 3,
+                    backgroundColor: ui.c.surface1, padding: 4, borderRadius: 12, flexGrow: 1 }}>
+                    {NAV_TABS.map(([id, label, icon]) => {
+                      const selected = nav === id;
+                      return (
+                        <Press key={id} ui={ui} role="tab" state={{ selected }} onPress={() => setNav(id)}
+                          style={[ui.tab, { borderColor: selected ? ui.c.border : "transparent", backgroundColor: selected ? ui.c.surface0 : "transparent" }]}>
+                          <Glyph name={icon} size={15} color={selected ? ui.c.accent : ui.c.foregroundMuted} />
+                          <Text style={[ui.tabText, { color: selected ? ui.c.foreground : ui.c.foregroundMuted, fontWeight: selected ? "600" : "500" }]}>{label}</Text>
+                        </Press>
+                      );
+                    })}
+                  </View>
+                </ScrollView>
 
                 {/* Active View */}
                 {nav === "routing" ? (
@@ -745,13 +705,14 @@ export function RouterScreen({
                 {nav === "sources" ? <Listening ui={ui} set={activeSet} onSetUpdated={loadData} /> : null}
                 {nav === "settings" ? <SettingsPage ui={ui} setId={activeSet.id} onSetUpdated={loadData} /> : null}
                 </> : null}
+                </>}
               </>
             ) : (
               <Notice
                 ui={ui}
                 icon="Waypoints"
                 title="尚未创建协同工作台"
-                message="新建一个集合，把参与调度的多个工作区交由一个 Super-agent 统一调度。"
+                message="新建团队并添加项目目录，再创建会话开始协作。"
               >
                 <Button ui={ui} title="新建团队" variant="primary" icon="Plus" onPress={() => openEditor(false)} />
               </Notice>

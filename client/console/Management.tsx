@@ -27,9 +27,9 @@ export function SettingsPage({ ui, setId, onSetUpdated }: SettingsProps & { onSe
       <ContextHelp ui={ui} title="会话设置说明"
         body={"设置跟随上方的协调会话和查看范围。执行器与策略负责接单和调度，团队提示词约定协作方式，变更历史可以回查设置的前后值。\n\n表单修改通过保存生效。重新加载会放弃当前草稿。"} />
     } />
-    <View accessibilityRole="tablist" accessibilityLabel="设置分类" style={{ flexDirection: "row", flexWrap: "wrap", gap: 4, borderBottomWidth: 1, borderBottomColor: ui.c.border }}>
+    <View accessibilityRole="tablist" accessibilityLabel="设置分类" style={{ flexDirection: "row", flexWrap: "wrap", gap: 4, padding: 4, borderRadius: 12, backgroundColor: ui.c.surface1 }}>
       {SETTINGS_TABS.map(([id, title]) => <Press key={id} ui={ui} role="tab" state={{ selected: tab === id }}
-        onPress={() => setTab(id)} style={[ui.tab, { borderBottomColor: tab === id ? ui.c.accent : "transparent" }]}>
+        onPress={() => setTab(id)} style={[ui.tab, { borderColor: tab === id ? ui.c.border : "transparent", backgroundColor: tab === id ? ui.c.surface0 : "transparent" }]}>
         <Text style={[ui.tabText, { color: tab === id ? ui.c.foreground : ui.c.foregroundMuted }]}>{title}</Text>
       </Press>)}
     </View>
