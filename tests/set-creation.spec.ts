@@ -388,6 +388,26 @@ it("dispatches a selected project from the panel without requiring the root agen
   expect(autoAgent.send.mock.calls.flat().join("\n")).toContain("project_delegation");
 });
 
+it("mounts a session-scoped project directory with project coordinator roles on the root agent", async () => {
+  const { save, create, input, hooks, paseo } = await boot();
+  const members = [...input.members, { ...input.members[0], workspaceId: "api", alias: "api" }];
+  const set = await save({ ...input, members });
+  const session = await create(set.id);
+  await save({ ...input, id: set.id, orchestratorWorkspaceId: undefined, members: [
+    ...members, { ...input.members[0], workspaceId: "other", alias: "another-session-project" },
+  ] });
+  const metadata = { "workspace-set/role": "orchestrator", "workspace-set.setId": set.id, "workspace-set.sessionId": session.selectedSessionId };
+  const opened = await hooks.get("agent.open.before")({ request: { agentId: session.orchestratorAgentId, metadata, tools: [], appendSystemPrompt: [] } }, { paseo });
+  expect(opened.tools.map((tool: any) => tool.name)).toContain("list_team_projects");
+  const list = opened.tools.find((tool: any) => tool.name === "list_team_projects");
+  const result = await list.execute({}, { agent: { id: session.orchestratorAgentId, metadata }, paseo });
+  expect(result.structuredContent.projects).toMatchObject([
+    { alias: "web", role: "project_coordinator", coordinatorAgentId: null },
+    { alias: "api", role: "project_coordinator", coordinatorAgentId: null },
+  ]);
+  expect(opened.appendSystemPrompt.join("\n")).not.toContain("another-session-project");
+});
+
 it("keeps plan briefs in the submitting session and sends decisions back without answering native permissions", async () => {
   const { save, create, input, hooks, handlers, paseo, autoAgent } = await boot();
   const set = await save({ ...input, members: [...input.members, { ...input.members[0], workspaceId: "api", alias: "api" }] });

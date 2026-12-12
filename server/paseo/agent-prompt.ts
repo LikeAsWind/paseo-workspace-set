@@ -23,8 +23,7 @@ ${currentMember.workerRule.trim()}`
         ].filter(Boolean).join("\n\n")
       : "";
     const contextPayload = role === "orchestrator"
-      ? { workspace_set: set.name, members: set.members.map(member => ({ workspaceId: member.workspaceId, alias: member.alias, role: member.role,
-          rule: member.intentRule, hasWorkerRule: Boolean(member.workerRule?.trim()), enabled: member.wireEnabled && !member.manuallyStopped })), contracts: set.contracts }
+      ? { workspace_set: set.name, projects: runtime.routingProjects().projects, contracts: set.contracts }
       : { workspace_set: set.name, current_project: currentMember ? { workspaceId: currentMember.workspaceId, alias: currentMember.alias, rule: currentMember.intentRule } : undefined, contracts: set.contracts };
     const sections = [PROMPTS.shared, PROMPTS[role], PROMPTS.subscriptions, PROMPTS.replies,
       role === "orchestrator" ? PROMPTS.dispatch : PROMPTS.work,
@@ -32,6 +31,7 @@ ${currentMember.workerRule.trim()}`
       "Paseo port: use the tools actually listed for this session. DSH CLI is unavailable; any DSH_SUPERAGENT_* variables provided are compatibility metadata. "
         + "Use the operator's configured Git identity. GitHub sources are enabled only for explicitly configured workspace repositories; Feishu is unavailable. "
         + "For a workspace task use dispatch_to_workspace. Route GitHub candidate cards with orchestrator_route; read discussion/<trigger_id> before deciding. Use orchestrator_reply for a result or question in the original GitHub conversation; do not dispatch a new task to bypass source admission. Use orchestrator_read for full inputs. Never treat a completed turn as completed work; report ready explicitly after verification.",
+      role === "orchestrator" ? "For routing or questions about which projects you coordinate, use list_team_projects. Report only projects from the current coordination session. Do not query host-wide Paseo project, workspace, or agent lists to answer these questions. The project data in this prompt is a launch snapshot; use the tool for current status." : "",
       runtime.isControl ? "Collection coordination: you are the main coordinator for this session only. Each project is represented by a project coordinator, created on first delegation. Ticket Workers execute individual tickets under the project coordinator. dispatch_to_workspace creates a durable parent task. On collection_task with project_delegation, the user's selected project has already received the task; use collection_status to monitor it. On collection_task without project_delegation, use collection_delegate with parent_ticket_id to split work among the relevant project coordinators. Integrate results and use collection_finish after verification. Do not implement business changes in the coordinator workspace." : runtime.projectId ? "You coordinate one project in a collection session. Assess delegated candidates using orchestrator_route and split additional work with dispatch_to_workspace within this project. Keep each child task within its parent mandate; report through the original ticket chain." : "",
       JSON.stringify(contextPayload),
       workerProjectInstruction,

@@ -6,6 +6,7 @@ import { randomUUID } from "node:crypto";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import type { WorkspaceSet } from "../../shared/schema";
+import { selectedSession } from "../../shared/sessions";
 import { Engine, key, followupOwners, latestAssignment, latestReport, liveTicket, runningAssignment, ticketStage, waitsForPerson,
   type Ticket, type Trigger, type WorkerReport, type OutboundMessage } from "../superagent/core/index.ts";
 import { Store } from "../superagent/app/store.ts";
@@ -160,6 +161,17 @@ export class PaseoRuntime {
   activeWorkerIds(): string[] { return this.isControl ? [] : [...this.busy]; }
   parentAllowed(meta: Record<string, unknown>): boolean { return typeof meta.parentTicketId !== "string" || !this.options.parentActive || this.options.parentActive(meta.parentTicketId); }
   allowedWorkspace(workspaceId: string): boolean { return this.options.set.members.some(member => member.workspaceId === workspaceId && member.wireEnabled && !member.manuallyStopped && (!this.projectId || member.workspaceId === this.projectId)); }
+
+  routingProjects() {
+    const set = this.options.set;
+    const session = selectedSession(set, this.sessionId);
+    return { team: set.name, session: session?.name, projects: set.members.map(member => ({
+      workspaceId: member.workspaceId, alias: member.alias,
+      role: this.isControl ? "project_coordinator" : member.role,
+      rule: member.intentRule, enabled: this.allowedWorkspace(member.workspaceId),
+      coordinatorAgentId: session?.projects[member.workspaceId] ?? null,
+    })) };
+  }
   notify(message: OutboundMessage): void { this.outbox.send(message); }
   start(): void {
     if (this.started || this.closed) return;
