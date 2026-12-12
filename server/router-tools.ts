@@ -124,7 +124,14 @@ export function createOrchestratorTools(setId: string, runtime: PaseoRuntime, hi
   }), tool({
     name: "dispatch_to_workspace", description: "向授权工作区提交明确任务，由官方 Engine 创建 Ticket 并排队执行。请用 title 提供概括工作目标的简短任务名，不要照抄开场白；Worker 会话自动加项目别名前缀。追问复用 threadId；重试同一消息复用 requestId。",
     schema: z.object({ targetWorkspaceId: z.string().min(1), taskPrompt: z.string().min(1), title: z.string().optional().describe("建议 10–20 字的任务名，例如：新增订单分页接口。省略时从任务首句提取，最多 32 字。"), parent_ticket_id: z.string().optional().describe("项目协调器拆分子工单时必须填写原总任务 ID"), threadId: z.string().optional(), requestId: z.string().optional() }),
-    execute: async args => { if (runtime.projectId && !args.parent_ticket_id) throw new Error("项目任务必须指定总任务 ID"); return runtime.dispatch(args.targetWorkspaceId, args.taskPrompt, args.threadId, args.requestId, args.title, { parentTicketId: args.parent_ticket_id }); },
+    execute: async args => {
+      if (runtime.projectId && !args.parent_ticket_id) throw new Error("项目任务必须指定总任务 ID");
+      if (runtime.isControl && args.parent_ticket_id) throw new Error("请用 collection_delegate 委派已有总任务");
+      if (!runtime.allowedWorkspace(args.targetWorkspaceId)) throw new Error("工作区不在可调度范围内");
+      await runtime.checkProject(args.targetWorkspaceId);
+      return runtime.dispatch(args.targetWorkspaceId, args.taskPrompt, args.threadId, args.requestId, args.title,
+        { parentTicketId: args.parent_ticket_id, delegateToProject: runtime.isControl });
+    },
   }), tool({
     name: "orchestrator_ticket_retry", description: "按人工要求重试阻塞或失败的 Ticket。", schema: z.object({ ticket_id: z.string() }),
     execute: async args => runtime.engine.retryTicket(args.ticket_id),
@@ -164,6 +171,10 @@ export function createOrchestratorTools(setId: string, runtime: PaseoRuntime, hi
     name: "collection_delegate", description: "将总任务拆分给项目协调器评估；项目协调器自行创建多个 Ticket Worker。同一委派重试复用 request_id。",
     schema: z.object({ parent_ticket_id: z.string(), workspace_id: z.string(), text: z.string().min(1), request_id: z.string().optional() }),
     execute: async args => (await hierarchy!()).delegate(args.parent_ticket_id, args.workspace_id, args.text, args.request_id),
+  }), tool({
+    name: "collection_retry", description: "仅在项目拒接或超时后，按原项目重新评估委派。传入原 trigger_id。",
+    schema: z.object({ parent_ticket_id: z.string(), trigger_id: z.string(), note: z.string().optional() }),
+    execute: async args => (await hierarchy!()).retry(args.parent_ticket_id, args.trigger_id, args.note),
   }), tool({
     name: "collection_status", description: "读取总任务的全部项目委派、子工单及结果。", schema: z.object({ parent_ticket_id: z.string() }),
     execute: async args => (await hierarchy!()).status(args.parent_ticket_id),
@@ -283,12 +294,21 @@ export function createOrchestratorTools(setId: string, runtime: PaseoRuntime, hi
     }),
     tool({
       name: "brief_submit",
-      description: "在多仓大规模派发前提交跨仓库需求简报并请求开发者在「计划审批」中确认。",
+      description: "团队自动拆分任务必须提供 parent_ticket_id 和 projects，审批后按各项目 text 原文委派。省略关联工单仅征求意见。",
       schema: z.object({
         title: z.string().min(1),
         detail: z.string().min(1),
+        parent_ticket_id: z.string().min(1).optional(),
+        projects: z.array(z.object({ workspace_id: z.string().min(1), text: z.string().trim().min(1).max(8000) })).min(1).optional(),
       }),
       execute: async (args) => {
+        const parentId = args.parent_ticket_id;
+        const projects = args.projects?.map(p => ({ workspaceId: p.workspace_id, text: p.text }));
+        if (!!projects !== !!parentId) throw new Error("请同时提供总工单和项目分工");
+        if (projects) {
+          if (new Set(projects.map(p => p.workspaceId)).size !== projects.length) throw new Error("每个项目只能提交一条分工");
+          for (const project of projects) await runtime.checkProject(project.workspaceId);
+        }
         const attentionId = crypto.randomUUID();
         const now = new Date().toISOString();
         await mutatePluginState((state) => {
@@ -296,14 +316,25 @@ export function createOrchestratorTools(setId: string, runtime: PaseoRuntime, hi
           if (!set) throw new Error("团队不存在或正在删除");
           const view = sessionView(set, runtime.sessionId, runtime.projectId);
           if (!view.orchestratorAgentId || view.orchestratorAgentId !== runtime.coordinatorAgentId) throw new Error("协调器不属于当前会话");
+          let plan;
+          if (parentId && projects) {
+            const parent = runtime.store.tickets.get(parentId);
+            if (!runtime.isControl || !parent || parent.ended || !runtime.store.triggers.get(parent.origin.triggerId)?.meta.teamTask)
+              throw new Error("只能为本会话未结束的自动拆分任务提交计划");
+            if (runtime.store.get<unknown[]>("paseo:delegations:" + parentId)?.length) throw new Error("已有委派的计划不可覆盖，请先处理原任务");
+            const previous = set.attentions.find(a => a.plan?.parentTicketId === parentId && a.plan.sessionId === runtime.sessionId);
+            if (previous?.status === "pending") { previous.status = "deny"; previous.decisionMessage = "已被新版本替代"; }
+            plan = { sessionId: runtime.sessionId!, parentTicketId: parentId, version: (previous?.plan?.version ?? 0) + 1, projects };
+          }
           set.attentions.unshift({
             id: attentionId,
             source: "brief",
             workspaceId: runtime.projectId || view.orchestratorWorkspaceId,
             agentId: view.orchestratorAgentId,
             requestId: attentionId,
-            title: `需求简报确认：${args.title}`,
-            detail: args.detail,
+            plan,
+            title: plan ? "计划 v" + plan.version + " · " + args.title : "征求意见 · " + args.title,
+            detail: plan ? [args.detail, ...plan.projects.map(p => (view.members.find(m => m.workspaceId === p.workspaceId)?.alias ?? p.workspaceId) + " · " + p.text)].join("\n\n") : args.detail,
             status: "pending",
             createdAt: now,
           });

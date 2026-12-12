@@ -1,5 +1,6 @@
 /** Zod contracts and shared types for the console views, adapted from the upstream panel API (vendor src/app/api.ts). */
 import { z } from "zod";
+import { DelegationViewSchema } from "./schema";
 
 export const ConsoleActorSchema = z.object({ source: z.string(), id: z.string(), name: z.string().optional() });
 export type ConsoleActor = z.infer<typeof ConsoleActorSchema>;
@@ -146,6 +147,8 @@ export const ConsoleAssignmentSchema = z.object({
 export type ConsoleAssignment = z.infer<typeof ConsoleAssignmentSchema>;
 
 export const ConsoleTicketDetailSchema = ConsoleTicketRowSchema.extend({
+  delegations: z.array(DelegationViewSchema).optional(),
+  planStatus: z.string().optional(),
   mandate: z.object({
     strength: z.enum(["explicit", "inferred"]),
     policyVersion: z.string(),

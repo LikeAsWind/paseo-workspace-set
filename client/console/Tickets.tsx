@@ -10,7 +10,9 @@ import type {
   ConsoleTicketDetail,
   ConsoleTicketRow,
 } from "../../shared/console";
-import { consoleTicketRpc, consoleTicketRetryRpc, consoleTicketsRpc, consoleTicketStopRpc } from "../../shared/rpc";
+import { TextInput } from "@getpaseo/plugin/client/ui";
+import { delegationLabel } from "../DelegationStatus";
+import { retryDelegationRpc, consoleTicketRpc, consoleTicketRetryRpc, consoleTicketsRpc, consoleTicketStopRpc } from "../../shared/rpc";
 import { Button, Glyph, Notice, Pill, Press, SkeletonBlock, errorMessage, useAction, type Ui } from "../ui";
 import {
   decisionMark,
@@ -251,7 +253,7 @@ function TicketHeader({
             <ConfirmPress
               ui={ui}
               title="停止工单"
-              confirmTitle="确认停止？Worker 会被中断"
+              confirmTitle={detail.delegations ? "确认停止总任务和关联子工单？" : "确认停止？Worker 会被中断"}
               disabled={actionBusy !== null}
               onConfirm={onStop}
             />
@@ -260,7 +262,7 @@ function TicketHeader({
             <Button
               ui={ui}
               size="sm"
-              title="打开 Worker 会话"
+              title={detail.delegations ? "打开主协调器会话" : "打开 Worker 会话"}
               variant="primary"
               icon="ExternalLink"
               onPress={() => onOpenAgent(detail.agentId)}
@@ -604,6 +606,8 @@ export function TicketDetail({ ui, setId, ticketId, onBack, onOpenThread, onOpen
 }) {
   const ticket = useRpc(consoleTicketRpc);
   const retry = useRpc(consoleTicketRetryRpc);
+  const reassess = useRpc(retryDelegationRpc);
+  const [notes, setNotes] = useState<Record<string, string>>({});
   const stop = useRpc(consoleTicketStopRpc);
   const action = useAction();
   const [data, setData] = useState<{ ticket: ConsoleTicketDetail | null } | null>(null);
@@ -745,6 +749,19 @@ export function TicketDetail({ ui, setId, ticketId, onBack, onOpenThread, onOpen
         onStop={() => action.run("stop", async () => { await stop({ setId, ticketId }); await load(); })}
       />
 
+      {detail.planStatus ? <Text style={ui.bodyStrong}>{detail.planStatus}</Text> : null}
+      {detail.delegations?.map(row => <View key={row.triggerId} style={[ui.card, { padding: 14, gap: 8 }]}>
+        <Text style={ui.bodyStrong}>{row.name} · {delegationLabel[row.phase]} · 第 {row.attempt} 次委派 · {row.children} 张工单</Text>
+        {["rejected", "timed_out"].includes(row.phase) && detail.state === "open" ? <>
+          <Text style={ui.hint}>{row.reason || "尚未收到业务工单"}</Text>
+          {!detail.planStatus ? <TextInput style={ui.input} placeholder="补充说明（可选）" maxLength={2000}
+            value={notes[row.triggerId] ?? ""} onChangeText={note => setNotes(old => ({ ...old, [row.triggerId]: note }))} /> : null}
+          <Button ui={ui} title="重新评估" disabled={!!action.busy} onPress={() => action.run("reassess", async () => {
+            await reassess({ setId, ticketId, triggerId: row.triggerId, note: notes[row.triggerId] });
+            await load();
+          })} />
+        </> : null}
+      </View>)}
       {error ? (
         <Notice ui={ui} icon="CircleAlert" message={`刷新失败（当前显示缓存内容）：${error}`} danger>
           <Button ui={ui} size="sm" title="重试" icon="RefreshCw" onPress={() => void load(true)} />

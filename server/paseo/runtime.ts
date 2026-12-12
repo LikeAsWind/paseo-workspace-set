@@ -84,7 +84,7 @@ export class PaseoRuntime {
     this.effects = new Effects(this.store, this.health);
     this.slots = options.slots ?? new WorkerSlots(() => [...this.busy], () => this.options.set.maxConcurrentWorkers);
     const scope = { scope: ({ source, meta }: { source: string; meta: Record<string, unknown> }) =>
-      source.startsWith("github-") ? (this.github?.scope({ source, meta }) || { listened: false as const, reason: "source_starting" }) : source === "paseo" && this.canContinue(String(meta.workspaceId))
+      source.startsWith("github-") ? (this.github?.scope({ source, meta }) || { listened: false as const, reason: "source_starting" }) : source === "paseo" && ((this.isControl && meta.teamTask === true) || this.canContinue(String(meta.workspaceId)))
         ? { listened: true as const, observed: false } : { listened: false as const, reason: "workspace_not_enabled" } };
     const outbox = this.outbox = new Outbox({ store: this.store, effects: this.effects, commands: undefined,
       paused: () => this.paused(), sources: {
@@ -100,7 +100,6 @@ export class PaseoRuntime {
     this.engine = new Engine({ repo: this.store, scope, policy: () => settingsPolicy(this.store.settings(), scope), outbox,
       // The event log uses a separate database. Only publish changes that actually committed.
       emit: event => this.store.afterCommit(() => {
-        if (!this.events) return;
         const data = event.data;
         const decision = event.type === "decision.recorded" ? this.store.decisions.get(event.data.decisionId) : undefined;
         const ticketId = "ticketId" in data ? data.ticketId : decision?.ticketId;
@@ -109,7 +108,17 @@ export class PaseoRuntime {
           ("triggerId" in data ? data.triggerId : "triggerIds" in data ? data.triggerIds[0] : undefined);
         const meta = triggerId ? this.store.triggers.get(triggerId)?.meta : undefined;
         const workspaceId = this.projectId ?? (this.isControl ? meta?.selectedProjectId : meta?.workspaceId);
-        this.events.emitDomainEvent(event, {
+        if (decision && this.projectId && (decision.kind === "ignore" || decision.kind === "unavailable")) {
+          for (const id of decision.triggerIds) {
+            const parent = this.store.triggers.get(id)?.meta.parentTicketId;
+            if (typeof parent === "string" && this.parentAllowed({ parentTicketId: parent })) {
+              this.effects.enqueue("relay", "decision:" + decision.id + ":" + id, { text: JSON.stringify({
+                kind: "delegation_decision", parent_ticket_id: parent, trigger_id: id, decision: decision.kind, reason: decision.reason,
+              }) });
+            }
+          }
+        }
+        this.events?.emitDomainEvent(event, {
           sessionId: this.sessionId, projectId: this.projectId, coordinatorId: this.coordinatorAgentId ?? undefined,
           workspaceId: typeof workspaceId === "string" ? workspaceId : undefined,
           ticketId, agentId: ticketId ? this.worker(ticketId)?.agentId : undefined,
@@ -146,6 +155,11 @@ export class PaseoRuntime {
       { limit: () => this.paused() ? 0 : this.isControl ? 4 : this.slots.launches(), retry: [2000, 60000] });
     this.effects.handle("delivery", payload => this.deliver(payload.ticketId),
       { limit: () => this.paused() ? 0 : 4, quiet: true });
+    this.effects.handle("notice", async ({ value }, id) => {
+      const agentId = this.coordinatorAgentId;
+      if (!agentId) throw new Later("No coordinator bound");
+      await options.paseo.agents.ref(agentId).send(JSON.stringify(value), { messageId: id, activeTurnBehavior: "queue" });
+    }, { limit: () => this.paused() ? 0 : 1 });
     this.effects.handle("relay", async (payload, id) => {
       const agentId = this.options.set.orchestratorAgentId;
       if (!agentId) throw new Later("No orchestrator bound");
@@ -176,6 +190,7 @@ export class PaseoRuntime {
 
   get sourceHealth() { return this.options.sourceHealth?.() ?? this.health.all; }
   get sessionId(): string | undefined { return this.options.sessionId || this.options.set.selectedSessionId || this.options.set.orchestratorAgentId || undefined; }
+  get setId(): string { return this.options.set.id; }
   get projectId(): string | undefined { return this.options.projectId; }
   get isControl(): boolean { return !!this.options.control; }
   get paseo(): Paseo { return this.options.paseo; }
@@ -231,6 +246,7 @@ export class PaseoRuntime {
     const before = policyVersion(this.store.settings());
     for (const ticket of this.store.tickets.open()) {
       const origin = this.store.triggers.get(ticket.origin.triggerId)!;
+      if (this.isControl && origin.meta.teamTask) continue;
       if (!set.members.some(member => member.workspaceId === origin.meta.workspaceId && member.cwd === origin.meta.cwd
         && (member.routingPaused || (member.wireEnabled && !member.manuallyStopped))
         && (!origin.source.startsWith("github-") || (member.github?.enabled && sourceId(member) === origin.source)))) this.stop(ticket.id);
@@ -285,7 +301,7 @@ export class PaseoRuntime {
     return characters.length > 32 ? `${characters.slice(0, 31).join("")}…` : characters.join("");
   }
 
-  dispatch(workspaceId: string, text: string, threadId: string = randomUUID(), messageId: string = randomUUID(), title?: string,
+  dispatch(workspaceId: string | undefined, text: string, threadId: string = randomUUID(), messageId: string = randomUUID(), title?: string,
     options: { parentTicketId?: string; delegateToProject?: boolean } = {}): { ticketId: string; triggerId: string } {
     const { parentTicketId, delegateToProject } = options;
     if (this.projectId && !parentTicketId) throw new Error("请在主协调器视图创建总任务，再委派项目工作");
@@ -294,14 +310,22 @@ export class PaseoRuntime {
     const parent = this.options.set.orchestratorAgentId;
     if (!parent) throw new Error("请先绑定协调者");
     const member = this.options.set.members.find(item => item.workspaceId === workspaceId);
-    if (!member || !member.wireEnabled || member.manuallyStopped) throw new Error("工作区不在可调度范围内");
+    const team = workspaceId === undefined && this.isControl;
+    if (!team && (!member || !this.allowedWorkspace(member.workspaceId))) throw new Error("工作区不在可调度范围内");
+    if (team && !this.options.set.members.some(m => this.allowedWorkspace(m.workspaceId))) throw new Error("本会话没有可派发的项目");
     const trigger: Trigger = { id: this.options.sessionId ? key(this.options.set.id, this.sessionId!, this.projectId || "", messageId) : key(this.options.set.id, messageId), source: "paseo",
-      threads: [{ source: "paseo", id: `${workspaceId}:${threadId}` }], actor: { source: "paseo", id: this.sessionId || parent },
+      threads: [{ source: "paseo", id: `${workspaceId ?? "team"}:${threadId}` }], actor: { source: "paseo", id: this.sessionId || parent },
       human: true, addressed: "direct", at: new Date().toISOString(), text,
-      channel: { source: "paseo", thread: `${workspaceId}:${threadId}`, address: { agentId: parent } }, meta: {
-        workspaceId, cwd: member.cwd, ...(parentTicketId ? { parentTicketId } : {}),
+      channel: { source: "paseo", thread: `${workspaceId ?? "team"}:${threadId}`, address: { agentId: parent } }, meta: {
+        ...(team ? { teamTask: true } : { workspaceId, cwd: member!.cwd }), ...(parentTicketId ? { parentTicketId } : {}),
         ...(this.isControl && delegateToProject ? { selectedProjectId: workspaceId } : {}),
       } };
+    const prior = this.store.triggers.get(trigger.id);
+    if (prior) {
+      if (prior.text !== text || prior.meta.workspaceId !== workspaceId) throw new Error("请求已用于另一项任务");
+      const existing = this.store.tickets.list().find(row => row.origin.triggerId === trigger.id);
+      if (existing) return { ticketId: existing.id, triggerId: trigger.id };
+    }
     this.engine.receive(trigger);
     const owner = followupOwners(trigger, this.store)[0];
     const decision = owner ? undefined : this.engine.decide(trigger.id, { kind: "accept", title: this.summarizeTitle(text, title), scope: text,
@@ -371,6 +395,7 @@ export class PaseoRuntime {
       this.store.set(`paseo:worker:${ticketId}`, { agentId, assignmentId, directory: this.options.directory });
       await this.options.paseo.agents.ref(agentId).send(JSON.stringify({ kind: "collection_task", ticket_id: ticketId, title: ticket.title, scope: ticket.mandate.scope,
         ...(projectDelegation ? { project_delegation: projectDelegation } : {}),
+        ...(origin?.meta.teamTask ? { plan_required: true, instruction: "请用 brief_submit 提交项目分工，批准后按原文调用 collection_delegate" } : {}),
       }), { messageId: assignmentId, activeTurnBehavior: "steer" });
       this.engine.assignmentStarted(ticketId, assignmentId);
       return;
@@ -435,7 +460,7 @@ export class PaseoRuntime {
     await this.stopping.get(ticketId);
     const first = this.store.tickets.get(ticketId), assignment = first && runningAssignment(first);
     if (!first || !liveTicket(first) || !assignment || !first.undelivered.length) return;
-    this.member(first);
+    if (!this.isControl) this.member(first);
     if (!this.isControl && !this.busy.has(ticketId)) this.slots.reserve(ticketId, first.undelivered.some(id => first.inputs.some(input => input.id === id && input.kind === "trigger" && input.human)) ? "person" : "wake");
     try {
       while (true) {

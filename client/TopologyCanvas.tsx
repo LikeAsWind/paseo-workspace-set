@@ -1,3 +1,4 @@
+import { delegationLabel } from "./DelegationStatus";
 import { createElement, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Modal, TextInput, useToast } from "@getpaseo/plugin/client/ui";
 import { Platform, ScrollView, Text, View, type LayoutChangeEvent } from "react-native";
@@ -1176,6 +1177,8 @@ export function TopologyCanvas({
                   <Text style={ui.bodyStrong}>项目协调器</Text>
                   {set.members.map((m) => {
                     const agentId = projects[m.workspaceId];
+                    const pending = set.delegations?.filter(d => d.workspaceId === m.workspaceId);
+                    const current = pending?.find(d => ["rejected", "timed_out", "blocked"].includes(d.phase)) ?? pending?.[0];
                     const focused = hoveredId === m.workspaceId || selectedNodeId === m.workspaceId;
                     const dimmed = matchedMemberIds !== null && !matchedMemberIds.has(m.workspaceId);
                     const off = nodeOffsets[`rule:${m.workspaceId}`];
@@ -1224,7 +1227,7 @@ export function TopologyCanvas({
                           </View>
                           <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
                             <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: !m.wireEnabled ? c.border : m.manuallyStopped ? c.statusWarning : agentId ? c.statusSuccess : c.foregroundMuted }} />
-                            <Text style={ui.hint}>{!m.wireEnabled ? "路由已断开" : m.manuallyStopped ? "已暂停" : agentId ? "已创建" : "待委派"}</Text>
+                            <Text style={ui.hint}>{!m.wireEnabled ? "路由已断开" : m.manuallyStopped ? "已暂停" : current ? delegationLabel[current.phase] : agentId ? "已创建" : "待委派"}</Text>
                             {m.intentRule && m.intentRule !== m.alias ? <Text numberOfLines={1} style={[ui.hint, { flex: 1 }]}>· {m.intentRule}</Text> : null}
                           </View>
                         </Press>
@@ -1414,6 +1417,9 @@ export function TopologyCanvas({
                 <Text style={ui.hint}>首次委派时会创建项目协调器和对应会话。</Text>
               ) : null}
               <Text style={ui.hint}>当前范围关联事件：{projectEvents.length} 条</Text>
+              {set.delegations?.filter(row => row.workspaceId === selectedMember.workspaceId).map(row =>
+                <Button key={row.triggerId} ui={ui} size="sm" title={delegationLabel[row.phase] + " · 查看总工单 " + row.parentId.slice(0, 8)}
+                  onPress={() => openOutsideFullscreen(() => onOpenTicket?.(row.parentId, row.name))} />)}
               {selectedMember.archived ? <Text style={ui.hint}>已移出团队，保留历史工单和在途任务。</Text> : <Switch
                 ui={ui}
                 value={selectedMember.wireEnabled}

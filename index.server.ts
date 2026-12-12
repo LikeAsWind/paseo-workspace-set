@@ -265,6 +265,23 @@ export default function contribute(server: PluginServerContext) {
     }
     if (attention.inConversationOnly) throw new Error("请在原对话中选择此请求的处理选项");
     const agent = paseo.agents.ref(attention.agentId);
+    if (attention.plan) {
+      const plan = attention.plan;
+      const root = runtimes.find(r => r.isControl && r.sessionId === plan.sessionId);
+      const parent = root?.store.tickets.get(plan.parentTicketId);
+      if (!root || !parent || parent.ended) throw new Error("总任务已结束或不属于当前会话");
+      const updated = await mutatePluginState(current => {
+        const team = current.sets.find(item => item.id === setId)!;
+        const row = team.attentions.find(item => item.id === attentionId);
+        if (!row || row.status !== "pending") throw new Error("计划已更新，请刷新后确认");
+        row.status = decision;
+        row.decisionMessage = message;
+        return team;
+      });
+      root.effects.enqueue("notice", attentionId, { value: { kind: "brief_decision", attentionId, decision, message,
+        parent_ticket_id: plan.parentTicketId, version: plan.version, projects: plan.projects }, summary: attention.title });
+      return updated;
+    }
     if (attention.source === "brief") {
       await agent.send(JSON.stringify({ kind: "brief_decision", attentionId, title: attention.title, decision, message }),
         { messageId: attentionId, activeTurnBehavior: "queue" });
@@ -293,6 +310,9 @@ export default function contribute(server: PluginServerContext) {
       set.sessions = sessionsOf(set);
       const session = selectedSession(set, sessionId);
       if (!session) throw new Error("协调会话不存在");
+      for (const item of set.attentions) {
+        if (item.source === "brief" && item.agentId === (session.agentId || session.id) && item.status === "pending") item.agentId = agentId;
+      }
       session.agentId = agentId; session.workspaceId = workspaceId;
       if ((set.defaultSessionId || set.orchestratorAgentId) === sessionId) { set.defaultSessionId = sessionId; set.orchestratorAgentId = agentId; set.orchestratorWorkspaceId = workspaceId; }
       return set;

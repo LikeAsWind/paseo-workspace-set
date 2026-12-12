@@ -225,6 +225,11 @@ export const consoleTicketsRpc = defineRpc({
   }),
   output: listOutput(ConsoleTicketRowSchema),
 });
+export const retryDelegationRpc = defineRpc({
+  name: "workspace_set.console.delegation.retry",
+  input: setIdInput.extend({ ticketId: z.string(), triggerId: z.string(), note: z.string().trim().max(2000).optional() }),
+  output: z.object({ triggerId: z.string() }),
+});
 export const consoleTicketRpc = defineRpc({
   name: "workspace_set.console.ticket",
   input: setIdInput.extend({ id: z.string().min(1) }),
@@ -270,7 +275,16 @@ export const stopSessionRpc = defineRpc({
 });
 export const consoleDispatchRpc = defineRpc({
   name: "workspace_set.console.dispatch",
-  input: setIdInput.extend({ workspaceId: z.string().min(1), text: z.string().min(1).max(8000) }),
+  input: setIdInput.extend({
+    target: z.discriminatedUnion("kind", [
+      z.object({ kind: z.literal("team") }),
+      z.object({ kind: z.literal("project"), workspaceId: z.string().min(1) }),
+    ]),
+    requestId: z.string().min(1).max(128), text: z.string().trim().min(1).max(8000),
+  }).or(setIdInput.extend({
+    workspaceId: z.string().min(1), text: z.string().trim().min(1).max(8000),
+    target: z.never().optional(), requestId: z.string().min(1).max(128).optional(),
+  })),
   output: z.object({ ticketId: z.string(), triggerId: z.string() }),
 });
 

@@ -65,7 +65,7 @@ export function PendingApprovals({ ui, setId, items, action, onRefresh, onOpenAg
         <View key={item.id} style={[ui.inset, { padding: 12, gap: 10, borderColor: ui.c.statusWarning }]}>
           <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
             <Text style={[ui.bodyStrong, { flex: 1 }]}>{item.title}</Text>
-            <Pill ui={ui} tone="warning" label={item.source === "brief" ? "计划简报" : "待审批"} />
+            <Pill ui={ui} tone="warning" label={item.plan ? "计划审批" : item.source === "brief" ? "征求意见" : "待审批"} />
           </View>
           <RequestDetails ui={ui} item={item} />
           {item.inConversationOnly ? (

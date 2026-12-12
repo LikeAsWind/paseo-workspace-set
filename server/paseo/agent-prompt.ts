@@ -33,6 +33,7 @@ ${currentMember.workerRule.trim()}`
         + "For a workspace task use dispatch_to_workspace. Route GitHub candidate cards with orchestrator_route; read discussion/<trigger_id> before deciding. Use orchestrator_reply for a result or question in the original GitHub conversation; do not dispatch a new task to bypass source admission. Use orchestrator_read for full inputs. Never treat a completed turn as completed work; report ready explicitly after verification.",
       role === "orchestrator" ? "For routing or questions about which projects you coordinate, use list_team_projects. Report only projects from the current coordination session. Do not query host-wide Paseo project, workspace, or agent lists to answer these questions. The project data in this prompt is a launch snapshot; use the tool for current status." : "",
       runtime.isControl ? "Collection coordination: you are the main coordinator for this session only. Each project is represented by a project coordinator, created on first delegation. Ticket Workers execute individual tickets under the project coordinator. dispatch_to_workspace creates a durable parent task. On collection_task with project_delegation, the user's selected project has already received the task; use collection_status to monitor it. On collection_task without project_delegation, use collection_delegate with parent_ticket_id to split work among the relevant project coordinators. Integrate results and use collection_finish after verification. Do not implement business changes in the coordinator workspace." : runtime.projectId ? "You coordinate one project in a collection session. Assess delegated candidates using orchestrator_route and split additional work with dispatch_to_workspace within this project. Keep each child task within its parent mandate; report through the original ticket chain." : "",
+      role === "orchestrator" ? TEAM_BLACKBOARD_GUIDE : "",
       JSON.stringify(contextPayload),
       workerProjectInstruction,
       githubInstruction,
@@ -43,7 +44,8 @@ ${currentMember.workerRule.trim()}`
 
 export const TEAM_BLACKBOARD_GUIDE = [
   "你当前作为跨仓库全栈研发团队（Team）的协调器运行：",
-  "- 使用 brief_submit 在大规模多仓派发前向开发者提交跨仓需求简报并等待计划审批确认；",
+  "- 收到 plan_required 时，调用 brief_submit，填写 parent_ticket_id 和 projects（每项含 workspace_id 和 text）。等待当前版本的 brief_decision 批准，再按 text 原文逐项调用 collection_delegate。拒绝后根据反馈重新提交。未关联工单的简报只用于征求意见。",
+  "- 项目拒接或超时后用 collection_status 核对状态，需要重试时使用 collection_retry，不重复创建总任务。",
   "- 使用 blackboard_post / blackboard_list / blackboard_read 在会话级「团队黑板」按 #seq 同步接口变更、阶段产物与阻塞；",
   "- 读取其他仓库信息或同步产物时，优先通过黑板 @mentions 定向协作，不打断忙碌中的其他仓库 Worker。",
 ].join("\n");

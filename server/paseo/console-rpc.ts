@@ -3,7 +3,7 @@ import type { PluginHandlerContext, PluginServerContext } from "@getpaseo/plugin
 import { consoleSettingsSaveRpc, consolePolicyHistoryRpc, consolePromptsRpc, consolePromptsSaveRpc, consolePromptsPreviewRpc, consoleSourceLabelsRpc, consolePolicySyncRpc } from "../../shared/rpc";
 import { SettingsSaveSchema } from "../../shared/management";
 import { projectReadiness } from "./workspaces";
-import { projectReadinessRpc, stopSessionRpc } from "../../shared/rpc";
+import { retryDelegationRpc, projectReadinessRpc, stopSessionRpc } from "../../shared/rpc";
 import { agentInstructions } from "./agent-prompt";
 import { settingsHistory, settingsRevision, teamPrompts, saveTeamPrompts } from "./management";
 import {
@@ -29,7 +29,7 @@ import {
 } from "../../shared/rpc";
 import { getSetById, mutatePluginState } from "../store";
 import { sessionView } from "../../shared/sessions";
-import { blackboardFor, eventBusFor, runtimeFor, scopedRuntimes } from "./manager";
+import { hierarchyFor, blackboardFor, eventBusFor, runtimeFor, scopedRuntimes } from "./manager";
 import type { ViewHost } from "./console-views";
 import {
   decisionList,
@@ -125,7 +125,21 @@ export function registerConsoleRpc(server: PluginServerContext): void {
     ticketList(await ticketHosts(paseo, setId, sessionId, projectId), state, offset, limit));
   server.handle(consoleTicketRpc, async ({ sessionId, projectId, setId, id }, { paseo }) => {
     const host = await ticketHost(paseo, setId, sessionId, projectId, id);
-    return { ticket: host ? ticketDetail(host, id) ?? null : null };
+    const ticket = host && ticketDetail(host, id);
+    if (host?.runtime.isControl && ticket) {
+      const runtime = host.runtime;
+      const parent = host.store.tickets.get(id)!;
+      const plan = host.set.attentions.find(item => item.plan?.parentTicketId === id && item.plan.sessionId === runtime.sessionId);
+      if (host.store.triggers.get(parent.origin.triggerId)?.meta.teamTask) ticket.planStatus = plan
+        ? "计划 v" + plan.plan!.version + " · " + ({ pending: "等待审批", allow: "已批准", deny: "已退回" })[plan.status] + (plan.decisionMessage ? " · " + plan.decisionMessage : "")
+        : "等待主协调器提交项目分工";
+      ticket.delegations = await (await hierarchyFor(paseo, setId, sessionId)).view(id);
+    }
+    return { ticket: ticket ?? null };
+  });
+  server.handle(retryDelegationRpc, async ({ setId, sessionId, projectId, ticketId, triggerId, note }, { paseo }) => {
+    if (projectId) throw new Error("请在主协调器视图重新评估委派");
+    return (await hierarchyFor(paseo, setId, sessionId)).retry(ticketId, triggerId, note);
   });
   server.handle(consoleDecisionsRpc, async ({ sessionId, projectId, setId, kinds, window24h, offset, limit }, { paseo }) =>
     decisionList(await hostFor(paseo, setId, sessionId, projectId), kinds, offset, limit, window24h ? new Date(Date.now() - 86_400_000).toISOString() : ""));
@@ -153,6 +167,7 @@ export function registerConsoleRpc(server: PluginServerContext): void {
   });
   server.handle(consoleTriggerRequeueRpc, async ({ sessionId, projectId, setId, triggerId }, { paseo }) => {
     const { runtime } = await hostFor(paseo, setId, sessionId, projectId);
+    if (runtime.store.get("paseo:replaced:" + triggerId)) throw new Error("此委派已被新的评估替代");
     return { queued: runtime.engine.reevaluate(triggerId) };
   });
   server.handle(consoleDecisionDismissRpc, async ({ sessionId, projectId, setId, decisionId }, { paseo }) => {
@@ -180,9 +195,20 @@ export function registerConsoleRpc(server: PluginServerContext): void {
     return { stopped: pending.length };
   });
   server.handle(projectReadinessRpc, ({ path }) => projectReadiness(path));
-  server.handle(consoleDispatchRpc, async ({ sessionId, projectId, setId, workspaceId, text }, { paseo }) => {
+  server.handle(consoleDispatchRpc, async (input, { paseo }) => {
+    const { sessionId, projectId, setId, target, requestId, text } = input;
     const { runtime } = await hostFor(paseo, setId, sessionId, projectId);
-    return runtime.dispatch(workspaceId, text, undefined, undefined, undefined, { delegateToProject: true });
+    if (projectId) throw new Error("请在主协调器视图创建总任务，再委派项目工作");
+    if (target?.kind === "team" && !runtime.isControl) throw new Error("当前会话不支持自动拆分");
+    const workspaceId = target ? (target.kind === "project" ? target.workspaceId : undefined) : input.workspaceId;
+    if (workspaceId) {
+      await runtime.checkProject(workspaceId);
+      if (runtime.isControl && runtime.routingProjects().projects.some(p => p.workspaceId === workspaceId && p.coordinatorAgentId)) {
+        const project = await runtimeFor(paseo, setId, undefined, sessionId, workspaceId);
+        if (project.paused()) throw new Error("目标项目已暂停，请先恢复调度");
+      }
+    }
+    return runtime.dispatch(workspaceId, text, requestId, requestId, undefined, { delegateToProject: !!workspaceId });
   });
   registerBlackboardRpcs(server);
 }

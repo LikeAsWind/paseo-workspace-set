@@ -146,7 +146,12 @@ export async function currentState(paseo: Paseo, selection: { sessionId?: string
           coordinator: item.isControl, agentId: workerStarted ? binding.agentId : undefined, title: ticket.title, status };
       });
     });
-    view.attentions = view.attentions.filter(attention => agents.has(attention.agentId));
+    view.attentions = view.attentions.filter(attention => agents.has(attention.agentId)
+      && (!attention.plan || attention.status !== "pending" || !runtime.store.tickets.get(attention.plan.parentTicketId)?.ended));
+    if (runtime.isControl) {
+      const hierarchy = new SessionHierarchy({ root: runtime, project: async id => peers.find(peer => peer.projectId === id)! });
+      view.delegations = (await Promise.all(runtime.store.tickets.open().map(ticket => hierarchy.view(ticket.id)))).flat();
+    }
     if (runtime.isControl) view.members = view.members.map(member => {
       const project = peers.find(item => item.projectId === member.workspaceId);
       const projected = project?.project(sessionView(set, runtime.sessionId, member.workspaceId)).members[0];

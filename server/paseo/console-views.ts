@@ -170,7 +170,7 @@ export function ticketSummary(view: Snapshot, ticket: Ticket): ConsoleTicketSumm
     assignments: ticket.assignments.length, inputs: ticket.inputs.length, undelivered: ticket.undelivered.length,
     ...(ticket.delivery?.error ? { deliveryError: attribute(ticket.delivery.error) } : {}),
     agentId: runtime.worker(ticket.id)?.agentId ?? "",
-    ...(attribute(ticket.execution?.directory) ? { directory: attribute(ticket.execution?.directory) } : {}),
+    ...(!runtime.isControl && attribute(ticket.execution?.directory) ? { directory: attribute(ticket.execution?.directory) } : {}),
     summary: latestReport(ticket)?.summary ?? "", createdAt: ticket.createdAt, updatedAt: ticket.updatedAt };
 }
 export type TicketSummaryView = ConsoleTicketSummary;

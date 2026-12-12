@@ -1,7 +1,8 @@
 import { useSessionRpc as useRpc } from "./SessionScope";
 import { usePaseo } from "@getpaseo/plugin/client";
 import { Modal, ScrollView, TextInput } from "@getpaseo/plugin/client/ui";
-import { useEffect, useState } from "react";
+import { ProjectReadiness } from "./ProjectReadiness";
+import { useEffect, useRef, useState } from "react";
 import { Text, View } from "react-native";
 import { bindOrchestratorRpc, consoleDispatchRpc } from "../shared/rpc";
 import type { WorkspaceSet } from "../shared/schema";
@@ -46,23 +47,27 @@ export function DispatchModal({
   const session = selectedSession(set, set.selectedSessionId);
   const isMultiProject = session?.mode === "collection";
   const wiredMembers = set.members.filter((m) => m.wireEnabled && !m.manuallyStopped);
-  const defaultTarget = wiredMembers.find(member => member.workspaceId === initialWorkspaceId)?.workspaceId ?? wiredMembers[0]?.workspaceId ?? "";
-  const targetLabel = isMultiProject ? "目标项目协调器" : "目标项目";
-  const [workspaceId, setWorkspaceId] = useState(
-    () => defaultTarget,
-  );
+  const defaultTarget = initialWorkspaceId ?? (isMultiProject ? "" : wiredMembers[0]?.workspaceId ?? "");
+  const targetLabel = isMultiProject ? "派发范围" : "目标项目";
+  const [workspaceId, setWorkspaceId] = useState(defaultTarget);
+  const [automatic, setAutomatic] = useState(isMultiProject && !initialWorkspaceId);
+  const submission = useRef<{ key: string; id: string } | null>(null);
   const [text, setText] = useState("");
   const [submitted, setSubmitted] = useState(false);
 
   useEffect(() => {
     if (!open) return;
+    submission.current = null;
     setWorkspaceId(defaultTarget);
+    setAutomatic(isMultiProject && !initialWorkspaceId);
     setText("");
     setSubmitted(false);
-  }, [open, defaultTarget, set.id, set.selectedSessionId]);
+  }, [open, initialWorkspaceId, set.id, set.selectedSessionId]);
 
-  const validTarget = wiredMembers.some(member => member.workspaceId === workspaceId);
-  const targetError = submitted && !validTarget ? `请选择${targetLabel}。` : "";
+  const team = isMultiProject && automatic;
+  const selected = wiredMembers.find(member => member.workspaceId === workspaceId);
+  const validTarget = team ? wiredMembers.length > 0 : !!selected;
+  const targetError = !validTarget && wiredMembers.length ? workspaceId ? "原项目已不可用，请重新选择派发范围。" : submitted ? "请指定一个项目。" : "" : "";
   const textError = submitted && !text.trim() ? "请输入需要派发的任务指令。" : "";
 
   const handleSubmit = async () => {
@@ -70,10 +75,13 @@ export function DispatchModal({
     const trimmed = text.trim();
     if (!validTarget || !trimmed || !set.orchestratorAgentId) return;
     await action.run("dispatch", async () => {
-      const result = await dispatch({ setId: set.id, sessionId: set.selectedSessionId, workspaceId, text: trimmed });
+      const key = JSON.stringify([team ? null : workspaceId, trimmed]);
+      if (submission.current?.key !== key) submission.current = { key, id: globalThis.crypto?.randomUUID?.() ?? Date.now() + "-" + Math.random() };
+      const result = await dispatch({ setId: set.id, sessionId: set.selectedSessionId, requestId: submission.current.id,
+        target: team ? { kind: "team" } : { kind: "project", workspaceId }, text: trimmed });
       action.toast.show(`任务已入队（工单 ${result.ticketId.slice(0, 8)}）`, { variant: "success" });
       onOpenChange(false);
-      onDispatched?.({ ...result, workspaceId });
+      onDispatched?.({ ...result, workspaceId: team ? "" : workspaceId });
     });
   };
 
@@ -92,28 +100,27 @@ export function DispatchModal({
             ) : null}
 
             <View style={{ gap: 8 }}>
+              <Text style={ui.hint}>协调会话 · {session?.name}</Text>
               <Text style={ui.label}>{targetLabel}</Text>
-              {wiredMembers.length === 0 ? (
-                <Text style={ui.error}>当前会话没有可派发的项目，请检查项目是否已启用。</Text>
-              ) : (
-                <View
-                  accessibilityRole="radiogroup"
-                  accessibilityLabel={targetLabel}
-                  style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}
-                >
-                  {wiredMembers.map((m) => (
-                      <View key={m.workspaceId} style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
-                        <Chip
-                          ui={ui}
-                          label={m.alias}
-                          selected={workspaceId === m.workspaceId}
-                          onPress={() => setWorkspaceId(m.workspaceId)}
-                        />
-                        {isMultiProject && !session?.projects[m.workspaceId] ? <Pill ui={ui} tone="muted" label="首次派发时创建" /> : null}
-                      </View>
-                  ))}
-                </View>
-              )}
+              {isMultiProject ? <View accessibilityRole="radiogroup" accessibilityLabel={targetLabel}
+                style={{ flexDirection: "row", gap: 8, flexWrap: "wrap" }}>
+                <Chip ui={ui} label="团队自动拆分" selected={team} onPress={() => setAutomatic(true)} />
+                <Chip ui={ui} label="仅指定项目" selected={!team} onPress={() => setAutomatic(false)} />
+              </View> : null}
+              {!wiredMembers.length ? <Text style={ui.error}>本会话没有接收新任务的项目，请先启用项目。</Text>
+                : team ? <Text style={ui.hint}>主协调器从 {wiredMembers.length} 个可选项目中拟定分工，等你批准后再逐项委派。</Text>
+                : <>
+                  {wiredMembers.length > 1 || isMultiProject ? <View accessibilityRole="radiogroup" accessibilityLabel="选择项目"
+                    style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
+                    {wiredMembers.map(m => <Chip key={m.workspaceId} ui={ui} label={m.alias}
+                      selected={workspaceId === m.workspaceId} onPress={() => setWorkspaceId(m.workspaceId)} />)}
+                  </View> : <Text style={ui.bodyStrong}>{selected?.alias}</Text>}
+                  {selected ? <View style={[ui.inset, { padding: 10, gap: 4 }]}>
+                    <Text numberOfLines={1} ellipsizeMode="middle" style={ui.hint}>{selected.cwd}</Text>
+                    {isMultiProject && !session?.projects[workspaceId] ? <Text style={ui.hint}>首次委派时创建项目协调器</Text> : null}
+                    <ProjectReadiness key={selected.cwd} ui={ui} path={selected.cwd} />
+                  </View> : null}
+                </>}
               {targetError ? <Text style={ui.error}>{targetError}</Text> : null}
             </View>
 
@@ -121,16 +128,17 @@ export function DispatchModal({
               <Text style={ui.label}>任务指令</Text>
               <TextInput
                 accessibilityLabel="任务指令"
-                placeholder="描述目标项目要执行的具体任务…"
+                placeholder={team ? "描述团队目标、约束和验收条件…" : "描述目标项目要执行的具体任务…"}
                 placeholderTextColor={ui.c.foregroundMuted}
                 multiline
                 style={[ui.input, { minHeight: 120, textAlignVertical: "top" }, textError ? { borderColor: ui.c.statusDanger } : null]}
                 value={text}
                 onChangeText={setText}
               />
+              {set.sessionPaused ? <Text style={ui.error}>本会话已暂停，请恢复调度后派发。</Text> : null}
               {textError ? <Text style={ui.error}>{textError}</Text> : null}
-              <Text style={ui.hint}>{isMultiProject
-                ? "任务入队后会自动委派给所选项目协调器。项目协调器拆分工单，Worker 在独立 Git 工作树内执行。"
+              <Text style={ui.hint}>{team ? "只向计划内的项目派发，各项目独立评估和执行。" : isMultiProject
+                ? "仅委派给所选项目协调器。项目协调器拆分工单，Worker 在独立 Git 工作树内执行。"
                 : "任务进入项目工单队列，Worker 在独立 Git 工作树内执行。"}</Text>
             </View>
           </ScrollView>
@@ -143,7 +151,7 @@ export function DispatchModal({
               variant="primary"
               icon="Send"
               busy={action.busy === "dispatch"}
-              disabled={action.busy !== null || wiredMembers.length === 0 || !set.orchestratorAgentId}
+              disabled={action.busy !== null || !validTarget || !set.orchestratorAgentId || !!set.sessionPaused}
               onPress={handleSubmit}
             />
           </View>

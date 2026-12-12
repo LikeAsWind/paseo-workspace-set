@@ -74,6 +74,11 @@ export const AttentionItemSchema = z.object({
   requestId: z.string(),
   title: z.string(),
   detail: z.string(),
+  plan: z.object({
+    sessionId: z.string(), parentTicketId: z.string(), version: z.number().int(),
+    projects: z.array(z.object({ workspaceId: z.string(), text: z.string() })),
+  }).optional(),
+  decisionMessage: z.string().optional(),
   inConversationOnly: z.boolean().optional(),
   status: z.enum(["pending", "allow", "deny"]).default("pending"),
   createdAt: z.string(),
@@ -89,6 +94,13 @@ export const CoordinationSessionSchema = z.object({
   projects: z.record(z.string(), z.string()).default({}),
 });
 export type CoordinationSession = z.infer<typeof CoordinationSessionSchema>;
+
+export const DelegationViewSchema = z.object({
+  parentId: z.string(), workspaceId: z.string(), triggerId: z.string(), name: z.string(),
+  phase: z.enum(["assessing", "rejected", "timed_out", "working", "ready", "preparing", "blocked"]),
+  reason: z.string().optional(), attempt: z.number(), children: z.number(),
+});
+export type DelegationView = z.infer<typeof DelegationViewSchema>;
 
 export const WorkspaceSetSchema = z.object({
   id: z.string(),
@@ -107,6 +119,7 @@ export const WorkspaceSetSchema = z.object({
   defaultSessionId: z.string().nullable().optional(),
   projectWorkspaceId: z.string().optional(),
   collectionMembers: z.array(WorkspaceMemberSchema).optional(),
+  delegations: z.array(DelegationViewSchema).optional(),
   runtimeTickets: z.array(z.object({
     ticketId: z.string(),
     workspaceId: z.string(),
