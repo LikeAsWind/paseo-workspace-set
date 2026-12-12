@@ -18,9 +18,10 @@ import { Section, When, toneColor, type Tone } from "./widgets";
 interface OverviewProps {
   ui: Ui;
   setId: string;
-  onOpenThread: (key: string, title: string) => void;
+  onOpenThread: (key: string, title: string, projectId?: string) => void;
   onOpenTicket: (id: string, title: string) => void;
   onOpenRouter: () => void;
+  onSetUpdated: () => Promise<void>;
 }
 
 const PROBLEM_TONE = {
@@ -81,7 +82,7 @@ function ProblemRow({
   ui: Ui;
   problem: ConsoleProblem;
   setId: string;
-  onOpenThread: (key: string, title: string) => void;
+  onOpenThread: (key: string, title: string, projectId?: string) => void;
   onOpenRouter: () => void;
   onPause: (input: { setId: string; paused: boolean }) => Promise<unknown>;
   onRequeue: (input: { setId: string; triggerId: string }) => Promise<unknown>;
@@ -109,7 +110,7 @@ function ProblemRow({
 
   return (
     <View style={[ui.card, { borderLeftWidth: 4, borderLeftColor: toneColor(ui, tone), padding: 14, gap: 8 }]}>
-      <Text style={[ui.bodyStrong, { color: toneColor(ui, tone) }]}>{label}</Text>
+      <Text style={[ui.bodyStrong, { color: toneColor(ui, tone) }]}>{problem.projectName ? problem.projectName + " · " : ""}{label}</Text>
       {detail ? <Text style={ui.hint}>{detail}</Text> : null}
       <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
         {problem.kind === "no-orchestrator" ? (
@@ -128,7 +129,7 @@ function ProblemRow({
           />
         ) : null}
         {problem.kind === "eval-overdue" ? (
-          <Button ui={ui} size="sm" title="打开会话" icon="MessagesSquare" onPress={() => onOpenThread(problem.thread.key, problem.thread.title)} />
+          <Button ui={ui} size="sm" title="打开会话" icon="MessagesSquare" onPress={() => onOpenThread(problem.thread.key, problem.thread.title, problem.projectId)} />
         ) : null}
         {problem.kind === "eval-unavailable" ? (
           <>
@@ -161,7 +162,7 @@ function ProblemRow({
   );
 }
 
-export function Overview({ ui, setId, onOpenThread, onOpenTicket, onOpenRouter }: OverviewProps) {
+export function Overview({ ui, setId, onOpenThread, onOpenTicket, onOpenRouter, onSetUpdated }: OverviewProps) {
   const overview = useRpc(consoleOverviewRpc);
   const pause = useRpc(consoleExecutorPauseRpc);
   const retryTrigger = useRpc(consoleTriggerRequeueRpc);
@@ -189,11 +190,11 @@ export function Overview({ ui, setId, onOpenThread, onOpenTicket, onOpenRouter }
   if (error) return <Notice ui={ui} icon="CircleAlert" message={error} danger />;
   if (!data) return <Notice ui={ui} icon="spinner" message="正在加载概览…" />;
 
-  const isPaused = data.problems.some((p) => p.kind === "executor-paused");
+  const isPaused = data.problems.some(p => p.kind === "executor-paused" && !p.projectId);
 
   return (
     <View style={{ gap: 22 }}>
-      {/* 24h Flow & Executor Strip */}
+      {data.sessionPaused ? <Notice ui={ui} icon="Pause" message="整个会话已暂停，请在主协调器视图恢复会话调度。" /> : null}
       <Section
         ui={ui}
         title="24 小时流量与执行器"
@@ -201,7 +202,7 @@ export function Overview({ ui, setId, onOpenThread, onOpenTicket, onOpenRouter }
           <Button
             ui={ui}
             size="sm"
-            title={isPaused ? "恢复执行器" : "暂停执行器"}
+            title={isPaused ? "恢复调度" : "暂停调度"}
             icon={isPaused ? "Play" : "Pause"}
             variant={isPaused ? "primary" : "secondary"}
             busy={action.busy === "toggle-pause"}
@@ -209,6 +210,7 @@ export function Overview({ ui, setId, onOpenThread, onOpenTicket, onOpenRouter }
             onPress={() =>
               action.run("toggle-pause", async () => {
                 await pause({ setId, paused: !isPaused });
+                await onSetUpdated();
                 await refresh();
               })
             }
@@ -265,9 +267,9 @@ export function Overview({ ui, setId, onOpenThread, onOpenTicket, onOpenRouter }
                 setId={setId}
                 onOpenThread={onOpenThread}
                 onOpenRouter={onOpenRouter}
-                onPause={pause}
-                onRequeue={retryTrigger}
-                onDismiss={dismissDecision}
+                onPause={async input => { await pause({ ...input, projectId: problem.projectId }); await onSetUpdated(); }}
+                onRequeue={input => retryTrigger({ ...input, projectId: problem.projectId })}
+                onDismiss={input => dismissDecision({ ...input, projectId: problem.projectId })}
                 onRefresh={refresh}
                 action={action}
               />

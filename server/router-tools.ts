@@ -146,7 +146,12 @@ export function createOrchestratorTools(setId: string, runtime: PaseoRuntime, hi
     execute: async args => ({ asked: runtime.engine.requestStatus(args.ticket_id) }),
   }), tool({
     name: "get_set_topology", description: "读取本集合的 Ticket、线程、队列和组件健康状态。", schema: z.object({}),
-    execute: async () => ({ tickets: runtime.store.tickets.list(), threads: runtime.store.threads.list(), health: runtime.health.all }),
+    execute: async () => {
+      const hosts = runtime.isControl ? await scopedRuntimes(runtime.paseo, setId, runtime.sessionId) : [runtime];
+      return { tickets: hosts.flatMap(host => host.store.tickets.list().map(ticket => ({ ...ticket, projectId: host.projectId }))),
+        threads: hosts.flatMap(host => host.store.threads.list().map(thread => ({ ...thread, projectId: host.projectId }))),
+        health: runtime.health.all, projects: hosts.filter(host => host.projectId).map(host => ({ projectId: host.projectId, health: host.health.all })) };
+    },
   }), tool({
     name: "sync_shared_contract", description: "保存跨工作区共享契约。", schema: z.object({ key: z.string().min(1), body: z.string().min(1) }),
     execute: async ({ key, body }) => mutatePluginState(state => {

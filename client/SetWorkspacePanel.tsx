@@ -170,20 +170,22 @@ export function SetWorkspacePanel({ theme, layout, navigation, openScreen }: Plu
                     <Press
                       ui={ui}
                       role="button"
-                      disabled={m.workerAgentId ? !navigation?.openAgent : !navigation?.openWorkspace}
-                      label={`打开 ${m.alias} ${m.workerAgentId ? "Worker" : "目录"}`}
+                      disabled={!navigation?.openWorkspace}
+                      label={`打开 ${m.alias} 目录`}
                       onPress={() => {
-                        if (m.workerAgentId) navigation?.openAgent?.({ agentId: m.workerAgentId, focusHost });
-                        else if (navigation?.openWorkspace) void action.run("open-project", async () => {
+                        if (navigation?.openWorkspace) void action.run("open-project", async () => {
                           const workspace = await paseo.workspaces.open(m.cwd);
                           navigation.openWorkspace({ workspaceId: workspace.id, focusHost });
                         });
                       }}
                       style={{ flexDirection: "row", alignItems: "center", gap: 4, minHeight: 30 }}
                     >
-                      <Text style={[ui.button.label, { color: ui.c.accent }]}>{m.workerAgentId ? "打开 Worker" : "打开目录"}</Text>
+                      <Text style={[ui.button.label, { color: ui.c.accent }]}>打开目录</Text>
                       <Glyph name="ArrowUpRight" size={14} color={ui.c.accent} />
                     </Press>
+                    {navigation?.openAgent ? activeSet.runtimeTickets?.filter(ticket => !ticket.coordinator && ticket.workspaceId === m.workspaceId && ticket.agentId)
+                      .map(ticket => <Button key={ticket.ticketId} ui={ui} size="sm" title={"Worker · " + ticket.title.slice(0, 22)}
+                        onPress={() => navigation.openAgent?.({ agentId: ticket.agentId!, focusHost })} />) : null}
                     <Button
                       ui={ui}
                       size="sm"

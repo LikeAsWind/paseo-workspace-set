@@ -170,7 +170,8 @@ export async function currentState(paseo: Paseo, selection: { sessionId?: string
     if (runtime.isControl) view.members = view.members.map(member => {
       const project = peers.find(item => item.projectId === member.workspaceId);
       const projected = project?.project(sessionView(set, runtime.sessionId, member.workspaceId)).members[0];
-      return { ...(projected || member), workerAgentId: project?.coordinatorAgentId || null };
+      const worker = view.runtimeTickets?.find(ticket => ticket.workspaceId === member.workspaceId && ticket.agentId && ticket.status === "working");
+      return { ...(projected || member), workerAgentId: worker?.agentId ?? null };
     });
     state.sets[index] = view;
   }

@@ -21,7 +21,7 @@ const OUTCOME_TONE: Record<ConsoleDecision["outcome"], "success" | "danger" | "w
   accept: "success", reopen: "success", stop: "danger", unavailable: "warning", wouldAccept: "warning", ignore: "muted",
 };
 
-export function Decisions({ ui, setId, onOpenThread }: { ui: Ui; setId: string; onOpenThread: (key: string, title: string) => void }) {
+export function Decisions({ ui, setId, onOpenThread }: { ui: Ui; setId: string; onOpenThread: (key: string, title: string, projectId?: string) => void }) {
   const decisions = useRpc(consoleDecisionsRpc);
   const dismiss = useRpc(consoleDecisionDismissRpc);
   const action = useAction();
@@ -91,7 +91,7 @@ export function Decisions({ ui, setId, onOpenThread }: { ui: Ui; setId: string; 
               onOpenThread={onOpenThread}
               onDismiss={() =>
                 action.run(`dismiss:${decision.id}`, async () => {
-                  await dismiss({ setId, decisionId: decision.id });
+                  await dismiss({ setId, projectId: decision.projectId, decisionId: decision.id });
                   await load(kinds, window24h, 0, false);
                 })
               }
@@ -107,7 +107,7 @@ export function Decisions({ ui, setId, onOpenThread }: { ui: Ui; setId: string; 
 function DecisionRow({ ui, decision, onOpenThread, onDismiss }: {
   ui: Ui;
   decision: ConsoleDecision;
-  onOpenThread: (key: string, title: string) => void;
+  onOpenThread: (key: string, title: string, projectId?: string) => void;
   onDismiss: () => void;
 }) {
   const mark = decisionMark(decision);
@@ -117,7 +117,7 @@ function DecisionRow({ ui, decision, onOpenThread, onDismiss }: {
       <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8, flexWrap: "wrap" }}>
         <View style={{ flexDirection: "row", alignItems: "center", gap: 8, flex: 1 }}>
           <Pill ui={ui} tone={OUTCOME_TONE[decision.outcome]} icon={mark.icon} label={mark.label} />
-          {decision.threadTitle ? <Text numberOfLines={1} style={[ui.bodyStrong, { flex: 1 }]}>{decision.threadTitle}</Text> : null}
+          {decision.threadTitle ? <Text numberOfLines={1} style={[ui.bodyStrong, { flex: 1 }]}>{decision.projectName ? decision.projectName + " · " : ""}{decision.threadTitle}</Text> : null}
         </View>
         <When ui={ui} at={decision.at} />
       </View>
@@ -132,7 +132,7 @@ function DecisionRow({ ui, decision, onOpenThread, onDismiss }: {
         </View>
       ) : null}
       <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8, marginTop: 2 }}>
-        <Button ui={ui} size="sm" title="打开会话" icon="MessagesSquare" variant="ghost" onPress={() => onOpenThread(decision.thread, decision.threadTitle || decision.thread)} />
+        <Button ui={ui} size="sm" title="打开会话" icon="MessagesSquare" variant="ghost" onPress={() => onOpenThread(decision.thread, decision.threadTitle || decision.thread, decision.projectId)} />
         {decision.kind === "unavailable" && !decision.ticketId ? (
           <ConfirmPress ui={ui} title="忽略此问题" confirmTitle="确认忽略？不再提示" onConfirm={onDismiss} />
         ) : null}

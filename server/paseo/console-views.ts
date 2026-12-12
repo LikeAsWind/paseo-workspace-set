@@ -469,9 +469,9 @@ export function overviewView(host: ViewHost): ConsoleOverview {
   return {
     problems,
     person: open.filter(ticket => ticketStage(ticket).stage === "person").map(ticket => ticketRow(view, ticket)),
-    executor: { running: open.filter(ticket => ticket.assignments.at(-1)?.state === "running").length,
-      queued: open.filter(queued).length, maxWorkers: settings.executor.maxWorkers,
-      idle: open.filter(ticket => ticketStage(ticket).stage === "idle").length },
+    executor: { running: runtime.activeWorkerIds().length,
+      queued: runtime.isControl ? 0 : open.filter(queued).length, maxWorkers: settings.executor.maxWorkers,
+      idle: Math.max(0, settings.executor.maxWorkers - runtime.usedSlots()) },
     flow: { received, filtered, triggers: received - filtered, judged: judgement.judged, accepted: judgement.accepted,
       evaluating: evaluating.length, dropped: store.read.droppedSince(since) },
     policyVersion: policyVersion(settings),

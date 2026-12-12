@@ -67,7 +67,9 @@ export const ConsoleTicketSummarySchema = z.object({
 });
 export type ConsoleTicketSummary = z.infer<typeof ConsoleTicketSummarySchema>;
 
+const searchOrigin = { projectId: z.string().optional(), projectName: z.string().optional() };
 export const ConsoleThreadSummarySchema = z.object({
+  ...searchOrigin,
   key: z.string(),
   source: z.string(),
   title: z.string(),
@@ -92,6 +94,7 @@ export const ConsoleThreadSummarySchema = z.object({
 export type ConsoleThreadSummary = z.infer<typeof ConsoleThreadSummarySchema>;
 
 export const ConsoleDecisionSchema = z.object({
+  ...searchOrigin,
   id: z.string(),
   kind: z.enum(["ignore", "accept", "reopen", "stop", "unavailable"]),
   outcome: z.enum(["ignore", "accept", "reopen", "stop", "unavailable", "wouldAccept"]),
@@ -217,10 +220,11 @@ export const ConsoleProblemSchema = z.discriminatedUnion("kind", [
       error: z.string(),
     }),
   }),
-]);
+]).and(z.object(searchOrigin));
 export type ConsoleProblem = z.infer<typeof ConsoleProblemSchema>;
 
 export const ConsoleOverviewSchema = z.object({
+  sessionPaused: z.boolean().optional(),
   problems: z.array(ConsoleProblemSchema),
   person: z.array(ConsoleTicketRowSchema),
   executor: z.object({ running: z.number().int(), queued: z.number().int(), maxWorkers: z.number().int(), idle: z.number().int() }),
@@ -238,8 +242,8 @@ export const ConsoleOverviewSchema = z.object({
 export type ConsoleOverview = z.infer<typeof ConsoleOverviewSchema>;
 
 export const ConsoleSearchSchema = z.object({
-  tickets: z.array(ConsoleTicketSummarySchema),
-  items: z.array(ConsoleTriggerSchema.extend({ threadTitle: z.string().optional(), filtered: z.string().optional() })),
+  tickets: z.array(ConsoleTicketSummarySchema.extend(searchOrigin)),
+  items: z.array(ConsoleTriggerSchema.extend({ ...searchOrigin, threadTitle: z.string().optional(), filtered: z.string().optional() })),
   threads: z.array(ConsoleThreadSummarySchema),
 });
 export type ConsoleSearch = z.infer<typeof ConsoleSearchSchema>;

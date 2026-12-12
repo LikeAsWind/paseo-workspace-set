@@ -97,7 +97,14 @@ export class PaseoRuntime {
           return "sent";
         },
       } });
-    this.engine = new Engine({ repo: this.store, scope, policy: () => settingsPolicy(this.store.settings(), scope), outbox,
+    const publish = (ticket: Ticket, report: WorkerReport) => this.publishReport(ticket, report);
+    this.engine = new class extends Engine {
+      override report(id: string, report: WorkerReport) {
+        const ticket = super.report(id, report);
+        publish(ticket, report);
+        return ticket;
+      }
+    }({ repo: this.store, scope, policy: () => settingsPolicy(this.store.settings(), scope), outbox,
       // The event log uses a separate database. Only publish changes that actually committed.
       emit: event => this.store.afterCommit(() => {
         const data = event.data;
@@ -485,27 +492,31 @@ export class PaseoRuntime {
     } finally { if (!this.isControl) this.slots.free(ticketId); }
   }
 
+  private publishReport(ticket: Ticket, report: WorkerReport) {
+    const ticketId = ticket.id;
+    const origin = this.store.triggers.get(ticket.origin.triggerId);
+    const workspaceId = typeof origin?.meta.workspaceId === "string" ? origin.meta.workspaceId : this.projectId;
+    const isErr = report.state === "failed" || report.state === "blocked";
+    this.store.afterCommit(() => this.events?.emit({
+      eventType: "agent.report",
+      sessionId: this.sessionId,
+      projectId: this.projectId,
+      ticketId,
+      traceId: typeof origin?.meta.parentTicketId === "string" ? origin.meta.parentTicketId : ticketId,
+      agentId: this.worker(ticketId)?.agentId,
+      coordinatorId: this.coordinatorAgentId ?? undefined,
+      source: workspaceId || ticketId,
+      target: this.coordinatorAgentId ?? undefined,
+      flowKind: isErr ? "error" : "data",
+      status: report.state === "failed" ? "error" : report.state === "blocked" || report.state === "waiting" ? "warning" : "ok",
+      summary: `[${report.state}] ${report.summary.slice(0, 120)}`,
+      payload: { state: report.state, summary: report.summary },
+    }));
+  }
+
   report(ticketId: string, report: WorkerReport): Ticket {
     return this.store.atomic(() => {
       const ticket = this.engine.report(ticketId, report);
-      const origin = this.store.triggers.get(ticket.origin.triggerId);
-      const workspaceId = typeof origin?.meta.workspaceId === "string" ? origin.meta.workspaceId : this.projectId;
-      const isErr = report.state === "failed" || report.state === "blocked";
-      this.store.afterCommit(() => this.events?.emit({
-        eventType: "agent.report",
-        sessionId: this.sessionId,
-        projectId: this.projectId,
-        ticketId,
-        traceId: typeof origin?.meta.parentTicketId === "string" ? origin.meta.parentTicketId : ticketId,
-        agentId: this.worker(ticketId)?.agentId,
-        coordinatorId: this.coordinatorAgentId ?? undefined,
-        source: workspaceId || ticketId,
-        target: this.coordinatorAgentId ?? undefined,
-        flowKind: isErr ? "error" : "data",
-        status: report.state === "failed" ? "error" : report.state === "blocked" || report.state === "waiting" ? "warning" : "ok",
-        summary: `[${report.state}] ${report.summary.slice(0, 120)}`,
-        payload: { state: report.state, summary: report.summary },
-      }));
       const relay = reportRelay(ticket, report);
       if (relay) this.effects.enqueue("relay", relay.id, { text: relay.text });
       return ticket;

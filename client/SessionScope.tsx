@@ -11,6 +11,6 @@ export function useSessionRpc<I extends ZodType, O extends ZodType>(contract: Pl
   const invoke = useRpc(contract);
   const { sessionId, projectId } = useContext(SessionScopeContext);
   return useCallback((input: ZodInput<I>) =>
-    invoke({ ...input as object, sessionId, projectId } as Parameters<typeof invoke>[0]),
+    invoke({ ...input as object, sessionId, projectId: projectId ?? (input as SessionScope).projectId } as Parameters<typeof invoke>[0]),
   [invoke, sessionId, projectId]);
 }

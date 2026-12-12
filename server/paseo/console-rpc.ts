@@ -32,6 +32,7 @@ import { sessionView } from "../../shared/sessions";
 import { notifyMentions, hierarchyFor, blackboardFor, eventBusFor, runtimeFor, scopedRuntimes } from "./manager";
 import type { ViewHost } from "./console-views";
 import {
+  page,
   decisionList,
   overviewView,
   search,
@@ -58,6 +59,10 @@ async function ticketHosts(paseo: Paseo, setId: string, sessionId?: string, proj
   return runtimes.map(runtime => runtime === root.runtime ? root : {
     runtime, store: runtime.store, set: sessionView(root.set, runtime.sessionId, runtime.projectId),
   });
+}
+
+function projectOrigin(host: ViewHost) {
+  return host.runtime.projectId ? { projectId: host.runtime.projectId, projectName: host.set.members[0]?.alias } : {};
 }
 
 async function ticketHost(paseo: Paseo, setId: string, sessionId: string | undefined, projectId: string | undefined, ticketId: string) {
@@ -115,10 +120,39 @@ export function registerConsoleRpc(server: PluginServerContext): void {
     return { allowed, syncedAt };
   });
   server.handle(consoleEventsRpc, async (input, { paseo }) => (await eventBusFor(paseo, input.setId)).query(input));
-  server.handle(consoleOverviewRpc, async ({ sessionId, projectId, setId }, { paseo }) => overviewView(await hostFor(paseo, setId, sessionId, projectId)));
-  server.handle(consoleSearchRpc, async ({ sessionId, projectId, setId, q }, { paseo }) => search(await hostFor(paseo, setId, sessionId, projectId), q));
-  server.handle(consoleThreadsRpc, async ({ sessionId, projectId, setId, filter, offset, limit }, { paseo }) =>
-    threadList(await hostFor(paseo, setId, sessionId, projectId), filter, offset, limit));
+  server.handle(consoleOverviewRpc, async ({ sessionId, projectId, setId }, { paseo }) => {
+    const [root, ...children] = await ticketHosts(paseo, setId, sessionId, projectId);
+    const main = overviewView(root);
+    main.sessionPaused = !!projectId && root.runtime.sessionPaused();
+    for (const host of children) {
+      const child = overviewView(host);
+      main.problems.push(...child.problems.filter(problem => problem.kind !== "source-error")
+        .map(problem => ({ ...problem, ...projectOrigin(host) })));
+      main.executor.running += child.executor.running;
+      main.executor.queued += child.executor.queued;
+      main.person.push(...child.person);
+      for (const key of Object.keys(main.flow) as (keyof typeof main.flow)[]) main.flow[key] += child.flow[key];
+    }
+    return main;
+  });
+  server.handle(consoleSearchRpc, async ({ sessionId, projectId, setId, q }, { paseo }) => {
+    const results = (await ticketHosts(paseo, setId, sessionId, projectId)).map(host => {
+      const rows = search(host, q);
+      const source = projectOrigin(host);
+      return { tickets: rows.tickets.map(row => ({ ...row, ...source })), items: rows.items.map(row => ({ ...row, ...source })),
+        threads: rows.threads.map(row => ({ ...row, ...source })) };
+    });
+    return { tickets: results.flatMap(r => r.tickets), items: results.flatMap(r => r.items), threads: results.flatMap(r => r.threads) };
+  });
+  server.handle(consoleThreadsRpc, async ({ sessionId, projectId, setId, filter, offset, limit }, { paseo }) => {
+    const heads = (await ticketHosts(paseo, setId, sessionId, projectId)).map(host => {
+      const rows = threadList(host, filter, 0, offset + limit);
+      return { total: rows.total, items: rows.items.map(row => ({ ...row, ...projectOrigin(host) })) };
+    });
+    const total = heads.reduce((sum, head) => sum + head.total, 0);
+    const items = heads.flatMap(head => head.items).sort((a, b) => b.lastAt.localeCompare(a.lastAt)).slice(offset, offset + limit);
+    return { items, total, next_offset: total > offset + limit ? offset + limit : null };
+  });
   server.handle(consoleThreadRpc, async ({ sessionId, projectId, setId, key, limit, before }, { paseo }) =>
     ({ thread: threadDetail(await hostFor(paseo, setId, sessionId, projectId), key, before, limit) ?? null }));
   server.handle(consoleTicketsRpc, async ({ sessionId, projectId, setId, state, offset, limit }, { paseo }) =>
@@ -141,8 +175,13 @@ export function registerConsoleRpc(server: PluginServerContext): void {
     if (projectId) throw new Error("请在主协调器视图重新评估委派");
     return (await hierarchyFor(paseo, setId, sessionId)).retry(ticketId, triggerId, note);
   });
-  server.handle(consoleDecisionsRpc, async ({ sessionId, projectId, setId, kinds, window24h, offset, limit }, { paseo }) =>
-    decisionList(await hostFor(paseo, setId, sessionId, projectId), kinds, offset, limit, window24h ? new Date(Date.now() - 86_400_000).toISOString() : ""));
+  server.handle(consoleDecisionsRpc, async ({ sessionId, projectId, setId, kinds, window24h, offset, limit }, { paseo }) => {
+    const since = window24h ? new Date(Date.now() - 86_400_000).toISOString() : "";
+    const rows = (await ticketHosts(paseo, setId, sessionId, projectId)).flatMap(host =>
+      decisionList(host, kinds, 0, offset + limit + 1, since).items.map(row => ({ ...row, ...projectOrigin(host) })));
+    const { items, next_offset } = page(rows.sort((a, b) => b.at.localeCompare(a.at)), offset, limit);
+    return { items, next_offset };
+  });
   server.handle(consoleSourcesRpc, async ({ sessionId, projectId, setId }, { paseo }) => {
     const host = await hostFor(paseo, setId, sessionId, projectId);
     return { items: sourcesStatus(host), settings: settingsSummary(host) };

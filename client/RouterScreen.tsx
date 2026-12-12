@@ -57,7 +57,7 @@ interface HostWorkspaceItem {
 
 type NavTab = "routing" | "overview" | "tickets" | "threads" | "decisions" | "sources" | "settings";
 type Detail = { kind: "thread"; key: string; title: string; projectId?: string } | { kind: "ticket"; id: string; title: string };
-type SearchResult = { type: "thread" | "ticket" | "trigger"; ref: string; title: string };
+type SearchResult = { type: "thread" | "ticket" | "trigger"; ref: string; title: string; projectId?: string; projectName?: string };
 
 const NAV_TABS: Array<[NavTab, string, string]> = [
   ["routing", "调度拓扑", "Waypoints"],
@@ -316,9 +316,9 @@ export function RouterScreen({
 
   const searchRows: SearchResult[] = results
     ? [
-        ...results.tickets.map((ticket) => ({ type: "ticket" as const, ref: ticket.id, title: ticket.title })),
-        ...results.threads.map((thread) => ({ type: "thread" as const, ref: thread.key, title: thread.title })),
-        ...results.items.slice(0, 6).map((item) => ({ type: "trigger" as const, ref: item.threads[0] ?? "", title: item.preview })),
+        ...results.tickets.map((ticket) => ({ type: "ticket" as const, ref: ticket.id, title: ticket.title, projectId: ticket.projectId, projectName: ticket.projectName })),
+        ...results.threads.map((thread) => ({ type: "thread" as const, ref: thread.key, title: thread.title, projectId: thread.projectId, projectName: thread.projectName })),
+        ...results.items.slice(0, 6).map((item) => ({ type: "trigger" as const, ref: item.threads[0] ?? "", title: item.preview, projectId: item.projectId, projectName: item.projectName })),
       ]
     : [];
   const searchGroups: [string, SearchResult["type"]][] = [
@@ -342,7 +342,7 @@ export function RouterScreen({
                 threadKey={detail.key}
                 onBack={pop}
                 onOpenTicket={openTicket}
-                onOpenThread={openThread}
+                onOpenThread={(key, title) => openThread(key, title, detail.projectId)}
               />
             </SessionScopeContext.Provider>
           ) : (
@@ -458,13 +458,13 @@ export function RouterScreen({
                           <Caption ui={ui}>{groupLabel}</Caption>
                           {rows.map((row, index) => (
                             <Press
-                              key={`${row.ref}:${index}`}
+                              key={`${row.projectId}:${row.ref}:${index}`}
                               ui={ui}
                               role="button"
                               label={row.title}
                               onPress={() => {
                                 if (row.type === "ticket") openTicket(row.ref, row.title);
-                                else if (row.ref) openThread(row.ref, row.title);
+                                else if (row.ref) openThread(row.ref, row.title, row.projectId);
                               }}
                               style={[ui.inset, { flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: 10, minHeight: ui.compact ? 42 : 34 }]}
                             >
@@ -473,7 +473,7 @@ export function RouterScreen({
                                 size={14}
                                 color={ui.c.foregroundMuted}
                               />
-                              <Text numberOfLines={1} style={[ui.body, { flex: 1 }]}>{row.title || row.ref}</Text>
+                              <Text numberOfLines={1} style={[ui.body, { flex: 1 }]}>{row.projectName ? row.projectName + " · " : ""}{row.title || row.ref}</Text>
                             </Press>
                           ))}
                         </View>
@@ -669,6 +669,7 @@ export function RouterScreen({
                     setId={activeSet.id}
                     onOpenThread={openThread}
                     onOpenTicket={openTicket}
+                    onSetUpdated={loadData}
                     onOpenRouter={() => setNav("routing")}
                   />
                 ) : null}

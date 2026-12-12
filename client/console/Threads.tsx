@@ -43,7 +43,7 @@ const STAGE_TONE: Record<ConsoleThreadSummary["stage"], "danger" | "neutral" | "
 
 type ThreadRecordTab = "timeline" | "tickets" | "decisions";
 
-export function Threads({ ui, setId, onOpenThread }: { ui: Ui; setId: string; onOpenThread: (key: string, title: string) => void }) {
+export function Threads({ ui, setId, onOpenThread }: { ui: Ui; setId: string; onOpenThread: (key: string, title: string, projectId?: string) => void }) {
   const threads = useRpc(consoleThreadsRpc);
   const [filter, setFilter] = useState<ThreadFilter>("subscribed");
   const [items, setItems] = useState<ConsoleThreadSummary[]>([]);
@@ -84,7 +84,7 @@ export function Threads({ ui, setId, onOpenThread }: { ui: Ui; setId: string; on
       ) : (
         <View style={{ gap: 8 }}>
           {items.map((thread) => (
-            <ThreadRow key={thread.key} ui={ui} thread={thread} onOpen={() => onOpenThread(thread.key, thread.title)} />
+            <ThreadRow key={(thread.projectId ?? "") + thread.key} ui={ui} thread={thread} onOpen={() => onOpenThread(thread.key, thread.title, thread.projectId)} />
           ))}
         </View>
       )}
@@ -107,7 +107,7 @@ function ThreadRow({ ui, thread, onOpen }: { ui: Ui; thread: ConsoleThreadSummar
       <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
         <View style={{ flexDirection: "row", alignItems: "center", gap: 8, flex: 1 }}>
           <Dot ui={ui} tone={tone} />
-          <Text numberOfLines={1} style={[ui.bodyStrong, { flex: 1 }]}>{thread.title}</Text>
+          <Text numberOfLines={1} style={[ui.bodyStrong, { flex: 1 }]}>{thread.projectName ? thread.projectName + " · " : ""}{thread.title}</Text>
         </View>
         <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
           <Pill ui={ui} tone={tone} label={mark.label} />
