@@ -40,6 +40,8 @@ export interface TopologyCanvasProps {
   onOpenAgent?: (agentId: string) => void;
   onInspectProject?: (workspaceId: string) => void;
   onOpenTicket?: (ticketId: string, title: string) => void;
+  onOpenTaskboard: () => void;
+  onOpenApprovals: () => void;
 }
 
 const TICKET_LABELS: Record<NonNullable<WorkspaceSet["runtimeTickets"]>[number]["status"], string> = {
@@ -720,6 +722,8 @@ export function TopologyCanvas({
   onOpenAgent,
   onInspectProject,
   onOpenTicket,
+  onOpenTaskboard,
+  onOpenApprovals,
 }: TopologyCanvasProps) {
   const c = ui.c;
   const toast = useToast();
@@ -1715,7 +1719,11 @@ export function TopologyCanvas({
                     </Text>
                   </Press>
 
-                  <View
+                  <Press
+                    ui={ui}
+                    role="button"
+                    label="打开共享任务板"
+                    onPress={() => openOutsideFullscreen(onOpenTaskboard)}
                     onLayout={(e) => {
                       const layout = e.nativeEvent.layout;
                       setAnchorLocals((prev) => ({ ...prev, taskboard: layout }));
@@ -1733,9 +1741,13 @@ export function TopologyCanvas({
                       {otherEndedTickets > 0 ? `（${completedTickets} 已完成）` : ""}
                     </Text>
                     <ProgressBar ui={ui} progress={tickets.length > 0 ? completedTickets / tickets.length : 0} tone="success" />
-                  </View>
+                  </Press>
 
-                  <View
+                  <Press
+                    ui={ui}
+                    role="button"
+                    label="打开计划与权限审批"
+                    onPress={() => openOutsideFullscreen(onOpenApprovals)}
                     onLayout={(e) => {
                       const layout = e.nativeEvent.layout;
                       setAnchorLocals((prev) => ({ ...prev, attentions: layout }));
@@ -1752,7 +1764,7 @@ export function TopologyCanvas({
                     <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 6 }}>
                       <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
                         <Glyph name="ShieldAlert" size={14} color={pendingAttentionsCount > 0 ? c.statusWarning : c.foregroundMuted} />
-                        <Text style={ui.bodyStrong}>计划审批</Text>
+                        <Text style={ui.bodyStrong}>计划与权限审批</Text>
                       </View>
                       <Pill
                         ui={ui}
@@ -1761,9 +1773,9 @@ export function TopologyCanvas({
                       />
                     </View>
                     <Text style={ui.hint}>
-                      {pendingAttentionsCount > 0 ? "请在待决审批中处理" : "暂无待审批事项"}
+                      {pendingAttentionsCount > 0 ? "查看并处理审批" : "暂无待审批事项"}
                     </Text>
-                  </View>
+                  </Press>
                 </View>
               ) : null}
             </View>

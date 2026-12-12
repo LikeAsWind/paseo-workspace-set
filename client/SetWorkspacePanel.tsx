@@ -1,11 +1,12 @@
 import { usePaseo, useRpc, type PluginWorkspacePanelProps } from "@getpaseo/plugin/client";
-import { ScrollView, TextInput } from "@getpaseo/plugin/client/ui";
+import { ScrollView } from "@getpaseo/plugin/client/ui";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Platform, Text, View } from "react-native";
-import { listStateRpc, resolveAttentionRpc, toggleWireRpc } from "../shared/rpc";
+import { listStateRpc, toggleWireRpc } from "../shared/rpc";
 import type { PluginState } from "../shared/schema";
 import { DispatchModal } from "./ActionModals";
 import { DeleteSetModal } from "./DeleteSetModal";
+import { PendingApprovals } from "./PendingApprovals";
 import { SessionScopeContext } from "./SessionScope";
 import {
   Button,
@@ -13,6 +14,7 @@ import {
   Notice,
   Pill,
   Press,
+  SectionHeader,
   WebMotionStyles,
   errorMessage,
   memberStatus,
@@ -28,14 +30,12 @@ export function SetWorkspacePanel({ theme, layout, navigation, openScreen }: Plu
   const paseo = usePaseo();
   const listState = useRpc(listStateRpc);
   const toggleWire = useRpc(toggleWireRpc);
-  const resolveAttention = useRpc(resolveAttentionRpc);
   const ui = useUi(theme, layout);
   const action = useAction();
 
   const [state, setState] = useState<PluginState>({ activeSetId: null, sets: [] });
   const [loaded, setLoaded] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [attentionNotes, setAttentionNotes] = useState<Record<string, string>>({});
   const [dispatchOpen, setDispatchOpen] = useState(false);
   const [deleteOpen, setDeleteOpen] = useState(false);
 
@@ -133,55 +133,9 @@ export function SetWorkspacePanel({ theme, layout, navigation, openScreen }: Plu
         <ScrollView contentContainerStyle={{ padding, gap: 12 }}>
           {pendingAttentions.length > 0 ? (
             <View style={{ gap: 8 }}>
-              <Text style={ui.eyebrow}>待决审批（{pendingAttentions.length}）</Text>
-              {pendingAttentions.map((att) => (
-                <View key={att.id} style={[ui.card, { padding: 12, gap: 8, borderColor: ui.c.statusWarning }]}>
-                  <Text style={ui.bodyStrong}>{att.title}</Text>
-                  <Text style={ui.hint}>{att.detail}</Text>
-                  {att.inConversationOnly ? (
-                    <Button ui={ui} size="sm" title="在对话中处理" icon="ArrowUpRight" onPress={() => navigation?.openAgent?.({ agentId: att.agentId, focusHost })} />
-                  ) : <>
-                  <TextInput
-                    accessibilityLabel={`审批备注 ${att.title}`}
-                    placeholder="可选备注…"
-                    placeholderTextColor={ui.c.foregroundMuted}
-                    style={ui.input}
-                    value={attentionNotes[att.id] ?? ""}
-                    onChangeText={(value) => setAttentionNotes((prev) => ({ ...prev, [att.id]: value }))}
-                  />
-                  <View style={{ flexDirection: "row", gap: 8 }}>
-                    <Button
-                      ui={ui}
-                      size="sm"
-                      title="允许"
-                      variant="primary"
-                      icon="Check"
-                      disabled={action.busy !== null}
-                      onPress={() =>
-                        action.run(`allow:${att.id}`, async () => {
-                          await resolveAttention({ setId: activeSet.id, sessionId: activeSet.selectedSessionId, attentionId: att.id, decision: "allow", message: attentionNotes[att.id]?.trim() || undefined });
-                          await refresh();
-                        })
-                      }
-                    />
-                    <Button
-                      ui={ui}
-                      size="sm"
-                      title="拒绝"
-                      variant="danger"
-                      icon="X"
-                      disabled={action.busy !== null}
-                      onPress={() =>
-                        action.run(`deny:${att.id}`, async () => {
-                          await resolveAttention({ setId: activeSet.id, sessionId: activeSet.selectedSessionId, attentionId: att.id, decision: "deny", message: attentionNotes[att.id]?.trim() || undefined });
-                          await refresh();
-                        })
-                      }
-                    />
-                  </View>
-                  </>}
-                </View>
-              ))}
+              <SectionHeader ui={ui} title="待决审批" count={pendingAttentions.length} />
+              <PendingApprovals ui={ui} setId={activeSet.id} items={pendingAttentions} action={action}
+                onRefresh={refresh} onOpenAgent={agentId => navigation?.openAgent?.({ agentId, focusHost })} />
             </View>
           ) : null}
 

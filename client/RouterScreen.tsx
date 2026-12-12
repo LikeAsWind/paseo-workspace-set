@@ -12,7 +12,6 @@ import {
   consoleSearchRpc,
   listStateRpc,
   pauseSetWorkersRpc,
-  resolveAttentionRpc,
   saveSetRpc,
   setActiveSetRpc,
   syncSetContractsRpc,
@@ -30,6 +29,7 @@ import {ThreadDetail, Threads} from "./console/Threads";
 import {TicketDetail, Tickets} from "./console/Tickets";
 import {Caption} from "./console/widgets";
 import {TopologyCanvas} from "./TopologyCanvas";
+import {PendingApprovals} from "./PendingApprovals";
 import {webglPool} from "./webgl-manager";
 import {SetEditorModal} from "./SetEditorModal";
 import {SharedContractsList} from "./SharedContractsList";
@@ -86,7 +86,6 @@ export function RouterScreen({
   const saveSet = useRpc(saveSetRpc);
   const upsertContract = useRpc(upsertContractRpc);
   const syncSetContracts = useRpc(syncSetContractsRpc);
-  const resolveAttention = useRpc(resolveAttentionRpc);
   const searchRpc = useRpc(consoleSearchRpc);
   const eventsRpc = useRpc(consoleEventsRpc);
   const bbListRpc = useRpc(blackboardListRpc);
@@ -120,7 +119,7 @@ export function RouterScreen({
   const [contractKey, setContractKey] = useState("");
   const [contractBody, setContractBody] = useState("");
   const [contractSubmitted, setContractSubmitted] = useState(false);
-  const [attentionNotes, setAttentionNotes] = useState<Record<string, string>>({});
+  const [approvalsOpen, setApprovalsOpen] = useState(false);
 
   const loadVersion = useRef(0);
   const loadData = useCallback(async () => {
@@ -581,6 +580,8 @@ export function RouterScreen({
                       onModeChange={setTopoMode}
                       onOpenAgent={openAgent}
                       onOpenTicket={openTicket}
+                      onOpenTaskboard={() => setNav("tickets")}
+                      onOpenApprovals={() => setApprovalsOpen(true)}
                       onInspectProject={workspaceId => { ++loadVersion.current; setLoaded(false); setStack([]); setQuery(""); setScope({ sessionId: activeSet.selectedSessionId, projectId: workspaceId }); setNav("tickets"); }}
                       onJumpWorkspace={handleJumpWorkspace}
                       onUnbindOrchestrator={activeSet.selectedSessionId && !scope.projectId ? () => action.run("unbind", async () => {
@@ -708,79 +709,9 @@ export function RouterScreen({
                       {/* Pending Attentions */}
                       <View style={[ui.card, { flex: 1, padding: 16, gap: 14 }]}>
                         <SectionHeader ui={ui} title="待决审批" count={pendingAttentions.length} />
-                        {pendingAttentions.length === 0 ? (
-                          <Notice ui={ui} icon="ShieldCheck" message="当前查看范围内没有待处理的审批。" />
-                        ) : (
-                          <View style={{ gap: 10 }}>
-                            {pendingAttentions.map((att) => (
-                              <View key={att.id} style={[ui.inset, { padding: 12, gap: 8, borderColor: ui.c.statusWarning }]}>
-                                <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
-                                  <Text style={ui.bodyStrong}>{att.title}</Text>
-                                  <Pill ui={ui} tone="warning" label="待审批" />
-                                </View>
-                                <Text style={ui.body}>{att.detail}</Text>
-                                {att.inConversationOnly ? (
-                                  <Button ui={ui} size="sm" title="在对话中处理" icon="ArrowUpRight" onPress={() => openAgent(att.agentId)} />
-                                ) : <>
-                                <TextInput
-                                  accessibilityLabel={`审批备注 ${att.title}`}
-                                  placeholder="可选：填写审批备注或拒绝原因…"
-                                  placeholderTextColor={ui.c.foregroundMuted}
-                                  style={ui.input}
-                                  value={attentionNotes[att.id] ?? ""}
-                                  onChangeText={(value) => setAttentionNotes((prev) => ({ ...prev, [att.id]: value }))}
-                                />
-                                <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
-                                  <Button
-                                    ui={ui}
-                                    size="sm"
-                                    title="允许并继续"
-                                    variant="primary"
-                                    icon="Check"
-                                    busy={action.busy === `resolve:${att.id}:allow`}
-                                    disabled={action.busy !== null}
-                                    onPress={() =>
-                                      action.run(`resolve:${att.id}:allow`, async () => {
-                                        await resolveAttention({
-                                          setId: activeSet.id,
-                                          sessionId: activeSet.selectedSessionId,
-                                          projectId: scope.projectId,
-                                          attentionId: att.id,
-                                          decision: "allow",
-                                          message: attentionNotes[att.id]?.trim() || undefined,
-                                        });
-                                        await loadData();
-                                      })
-                                    }
-                                  />
-                                  <Button
-                                    ui={ui}
-                                    size="sm"
-                                    title="拒绝并退回"
-                                    variant="danger"
-                                    icon="X"
-                                    busy={action.busy === `resolve:${att.id}:deny`}
-                                    disabled={action.busy !== null}
-                                    onPress={() =>
-                                      action.run(`resolve:${att.id}:deny`, async () => {
-                                        await resolveAttention({
-                                          setId: activeSet.id,
-                                          sessionId: activeSet.selectedSessionId,
-                                          projectId: scope.projectId,
-                                          attentionId: att.id,
-                                          decision: "deny",
-                                          message: attentionNotes[att.id]?.trim() || undefined,
-                                        });
-                                        await loadData();
-                                      })
-                                    }
-                                  />
-                                </View>
-                                </>}
-                              </View>
-                            ))}
-                          </View>
-                        )}
+                        <PendingApprovals ui={ui} setId={activeSet.id} items={pendingAttentions} action={action}
+                          onRefresh={loadData} onOpenAgent={openAgent}
+                          modal={{ open: approvalsOpen, onOpenChange: setApprovalsOpen }} />
                       </View>
                     </View>
 
