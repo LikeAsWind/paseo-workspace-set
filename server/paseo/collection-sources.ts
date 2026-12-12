@@ -77,6 +77,8 @@ export class CollectionSources {
     const owner = owned[0] ?? (existing?.sessionId ? { sessionId: existing.sessionId, projectId: existing.projectId } : listener ? { sessionId: listener } : undefined);
     if (!owner) return "filtered" as const;
     const runtime = await this.host.resolve(owner.sessionId, owner.projectId);
+    if (!owned.length && !existing && typeof trigger.meta.workspaceId === "string"
+      && !runtime.allowedWorkspace(trigger.meta.workspaceId)) return "filtered" as const;
     for (const ref of refs) this.claimThread(runtime, ref);
     return runtime.passes.receive(trigger);
   }

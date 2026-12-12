@@ -45,6 +45,8 @@ export const WorkspaceMemberSchema = z.object({
   role: RoleEnum.default("worker"),
   intentRule: z.string().default(DEFAULT_WORKER_RULE),
   workerRule: z.string().default(""),
+  archived: z.boolean().optional(),
+  routingPaused: z.boolean().optional(),
   wireEnabled: z.boolean().default(true),
   manuallyStopped: z.boolean().default(false),
   workerAgentId: z.string().nullable().default(null),
@@ -82,6 +84,8 @@ export const CoordinationSessionSchema = z.object({
   id: z.string(), name: z.string().min(1), createdAt: z.string(),
   agentId: z.string().optional(), workspaceId: z.string().optional(),
   mode: z.enum(["single", "collection", "legacy"]), workspaceIds: z.array(z.string()),
+  disabledWorkspaceIds: z.array(z.string()).optional(),
+  archivedMembers: z.array(WorkspaceMemberSchema).optional(),
   projects: z.record(z.string(), z.string()).default({}),
 });
 export type CoordinationSession = z.infer<typeof CoordinationSessionSchema>;
@@ -96,6 +100,9 @@ export const WorkspaceSetSchema = z.object({
   deletion: z.object({ requestedAt: z.string(), archiveCoordinator: z.boolean(), error: z.string().optional() }).optional(),
   sessions: z.array(CoordinationSessionSchema).optional(),
   listenerSessionId: z.string().nullable().optional(),
+  paused: z.boolean().optional(),
+  sessionPaused: z.boolean().optional(),
+  effectiveMaxWorkers: z.number().int().optional(),
   selectedSessionId: z.string().optional(),
   defaultSessionId: z.string().nullable().optional(),
   projectWorkspaceId: z.string().optional(),

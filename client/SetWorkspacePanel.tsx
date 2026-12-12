@@ -127,7 +127,7 @@ export function SetWorkspacePanel({ theme, layout, navigation, openScreen }: Plu
             </View>
             <View style={{ flex: 1, gap: 2 }}>
               <Text numberOfLines={1} style={ui.title}>{activeSet.name}</Text>
-              <Text numberOfLines={1} style={ui.hint}>{session?.name || "未创建协调会话"}</Text>
+              <Text numberOfLines={1} style={ui.hint}>{session ? "默认会话 · " + session.name : "未创建协调会话"}</Text>
             </View>
             <Pill ui={ui} tone={activeSet.orchestratorAgentId ? "success" : "warning"} label={activeSet.orchestratorAgentId ? "已绑定" : "未绑定"} />
           </View>
@@ -187,12 +187,12 @@ export function SetWorkspacePanel({ theme, layout, navigation, openScreen }: Plu
                     <Button
                       ui={ui}
                       size="sm"
-                      title={m.wireEnabled ? "断开" : "接通"}
+                      title={m.archived ? "已移出团队" : m.wireEnabled ? "暂停接收新任务" : "恢复接收新任务"}
                       variant="ghost"
-                      disabled={action.busy !== null}
+                      disabled={!session || !!m.archived || action.busy !== null}
                       onPress={() =>
                         action.run(`wire:${m.workspaceId}`, async () => {
-                          await toggleWire({ setId: activeSet.id, workspaceId: m.workspaceId, enabled: !m.wireEnabled });
+                          await toggleWire({ setId: activeSet.id, sessionId: session?.id, workspaceId: m.workspaceId, enabled: !m.wireEnabled });
                           await refresh();
                         })
                       }

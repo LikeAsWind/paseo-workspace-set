@@ -4,7 +4,6 @@ import { registerOrchestrationHooks } from "./server/hooks";
 import { mutatePluginState, readPluginState } from "./server/store";
 import {
   bindOrchestratorRpc,
-  unbindOrchestratorRpc,
   deleteSetInfoRpc,
   deleteSetRpc,
   listStateRpc,
@@ -23,7 +22,7 @@ import {
   toggleWireRpc,
   upsertContractRpc,
 } from "./shared/rpc";
-import { currentState, eventBusFor, runtimeFor, closeRuntimes, scopedRuntimes, collectionDeleteInfo, deleteCollection } from "./server/paseo/manager";
+import { currentState, runtimeFor, closeRuntimes, scopedRuntimes, collectionDeleteInfo, deleteCollection } from "./server/paseo/manager";
 import { registerGithubRpc } from "./server/paseo/github-rpc";
 import { registerConsoleRpc } from "./server/paseo/console-rpc";
 import { createCoordinator } from "./server/paseo/coordinator";
@@ -81,6 +80,14 @@ export default function contribute(server: PluginServerContext) {
     const updated = await mutatePluginState((state) => {
       const existing = id ? state.sets.find((s) => s.id === id) : undefined;
       if (existing) {
+        existing.sessions = sessionsOf(existing);
+        for (const session of existing.sessions) {
+          for (const previous of existing.members) {
+            if (!session.workspaceIds.includes(previous.workspaceId) || members.some(m => m.workspaceId === previous.workspaceId)) continue;
+            session.archivedMembers ??= [];
+            if (!session.archivedMembers.some(m => m.workspaceId === previous.workspaceId)) session.archivedMembers.push(previous);
+          }
+        }
         existing.name = name;
         if (!existing.coordinationWorkspaceId && coordinationWorkspaceName !== undefined) {
           existing.coordinationWorkspaceName = coordinationWorkspaceName || undefined;
@@ -195,33 +202,36 @@ export default function contribute(server: PluginServerContext) {
     });
   });
 
-  server.handle(toggleWireRpc, async ({ setId, workspaceId, enabled }, { paseo }) => {
-    const runtime = await runtimeFor(paseo, setId);
-    if (!enabled) for (const scoped of (await Promise.all(sessionsOf((await readPluginState()).sets.find(set => set.id === setId)!).map(session => scopedRuntimes(paseo, setId, session.id)))).flat()) for (const ticket of scoped.store.tickets.open()) {
-      if (scoped.store.triggers.get(ticket.origin.triggerId)?.meta.workspaceId === workspaceId) scoped.stop(ticket.id);
-    }
-    const updated = await mutatePluginState((state) => {
-      const set = state.sets.find((s) => s.id === setId);
-      if (!set || set.deletion) throw new Error(`Set ${setId} not found or deleting`);
-      const member = set.members.find((m) => m.workspaceId === workspaceId);
-      if (member) {
-        member.wireEnabled = enabled;
-        member.manuallyStopped = !enabled;
-        member.flowDirection = enabled ? "outbound" : "idle";
-        if (!enabled) member.status = "idle";
+  server.handle(toggleWireRpc, async ({ setId, sessionId, projectId, workspaceId, enabled }, { paseo }) => {
+    const updated = await mutatePluginState(state => {
+      const set = state.sets.find(item => item.id === setId);
+      if (!set || set.deletion) throw new Error("团队不存在或正在删除");
+      set.sessions = sessionsOf(set);
+      const session = selectedSession(set, sessionId);
+      if (!session || (projectId && projectId !== workspaceId) || !session.workspaceIds.includes(workspaceId)
+        || session.archivedMembers?.some(member => member.workspaceId === workspaceId)) throw new Error("项目不属于本会话或已移出团队");
+      const member = set.members.find(m => m.workspaceId === workspaceId);
+      if (!member) throw new Error("项目已移出团队");
+      // Split old team-wide disconnects into individual session preferences once.
+      if (!member.wireEnabled || member.manuallyStopped) {
+        for (const peer of set.sessions) if (peer.workspaceIds.includes(workspaceId)) {
+          peer.disabledWorkspaceIds = [...new Set([...(peer.disabledWorkspaceIds ?? []), workspaceId])];
+        }
+        member.wireEnabled = true;
+        member.manuallyStopped = false;
       }
-      return set;
+      const disabled = new Set(session.disabledWorkspaceIds);
+      if (enabled) disabled.delete(workspaceId);
+      else disabled.add(workspaceId);
+      session.disabledWorkspaceIds = [...disabled];
+      return sessionView(set, session.id, projectId);
     });
-    await runtimeFor(paseo, setId);
-    if (enabled) runtime.pause(false);
-    await runtime.idle();
-    (await eventBusFor(paseo, setId)).emit({
-      eventType: "wire.toggled",
-      source: updated.orchestratorAgentId || setId,
-      target: workspaceId,
-      flowKind: "control",
+    const runtime = await runtimeFor(paseo, setId, undefined, updated.selectedSessionId, projectId);
+    runtime.events?.emit({
+      eventType: "wire.toggled", sessionId: updated.selectedSessionId, projectId: workspaceId,
+      source: updated.orchestratorAgentId || setId, target: workspaceId, flowKind: "control",
       status: enabled ? "ok" : "warning",
-      summary: `${enabled ? "接通" : "断开"}工作区连线：${updated.members.find(m => m.workspaceId === workspaceId)?.alias || workspaceId}`,
+      summary: (enabled ? "恢复接收新任务 · " : "暂停接收新任务 · ") + updated.members.find(m => m.workspaceId === workspaceId)?.alias,
       payload: { workspaceId, enabled },
     });
     return runtime.project(updated);
@@ -296,8 +306,9 @@ export default function contribute(server: PluginServerContext) {
 
   server.handle(pauseSetWorkersRpc, async ({ setId, sessionId }, { paseo }) => {
     const runtimes = await scopedRuntimes(paseo, setId, sessionId);
-    for (const runtime of runtimes) { runtime.pause(true); for (const ticket of runtime.store.tickets.open()) runtime.stop(ticket.id); }
     const runtime = runtimes[0];
+    runtime.pause(true);
+    for (const peer of runtimes) peer.passes.request();
     await Promise.all(runtimes.map(runtime => runtime.idle()));
     return runtime.project(sessionView((await readPluginState()).sets.find(set => set.id === setId)!, sessionId));
 

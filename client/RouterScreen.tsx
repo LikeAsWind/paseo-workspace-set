@@ -1,5 +1,5 @@
 import {type PluginScreenProps, usePaseo, useRpc} from "@getpaseo/plugin/client";
-import {ScrollView, TextInput} from "@getpaseo/plugin/client/ui";
+import {Modal, ScrollView, TextInput} from "@getpaseo/plugin/client/ui";
 import {useCallback, useEffect, useRef, useState} from "react";
 import {Platform, Text, View} from "react-native";
 import type {ConsoleSearch} from "../shared/console";
@@ -10,12 +10,12 @@ import {
   consoleEventsRpc,
   consoleSearchRpc,
   listStateRpc,
-  pauseSetWorkersRpc,
+  consoleExecutorPauseRpc,
   saveSetRpc,
   setActiveSetRpc,
   syncSetContractsRpc,
   toggleWireRpc,
-  unbindOrchestratorRpc,
+  stopSessionRpc,
   upsertContractRpc,
 } from "../shared/rpc";
 import type {PluginState, WorkspaceMember} from "../shared/schema";
@@ -77,7 +77,7 @@ export function RouterScreen({
 }: PluginScreenProps & { initialNav?: NavTab }) {
   const paseo = usePaseo();
   const listState = useRpc(listStateRpc);
-  const pauseSetWorkers = useRpc(pauseSetWorkersRpc);
+  const pause = useRpc(consoleExecutorPauseRpc);
   const setActiveSet = useRpc(setActiveSetRpc);
   const toggleWire = useRpc(toggleWireRpc);
   const saveSet = useRpc(saveSetRpc);
@@ -87,7 +87,8 @@ export function RouterScreen({
   const eventsRpc = useRpc(consoleEventsRpc);
   const bbListRpc = useRpc(blackboardListRpc);
   const bbPostRpc = useRpc(blackboardPostRpc);
-  const unbindOrchestrator = useRpc(unbindOrchestratorRpc);
+  const stopSession = useRpc(stopSessionRpc);
+  const [stopRequest, setStopRequest] = useState<{ setId: string; sessionId: string; ticketIds: string[] }>();
   const ui = useUi(theme, layout);
   const action = useAction();
 
@@ -403,20 +404,25 @@ export function RouterScreen({
                     <Button
                       ui={ui}
                       size="sm"
-                      title="暂停本会话"
-                      icon="Pause"
-                      variant="danger"
+                      title={(activeSet.paused ? "恢复" : "暂停") + (scope.projectId ? "本项目调度" : "本会话调度")}
+                      icon={activeSet.paused ? "Play" : "Pause"}
                       busy={action.busy === "pause"}
                       disabled={action.busy !== null}
                       onPress={() =>
                         action.run("pause", async () => {
-                          await pauseSetWorkers({ setId: activeSet.id, ...scope });
+                          await pause({ setId: activeSet.id, sessionId: activeSet.selectedSessionId, projectId: scope.projectId, paused: !activeSet.paused });
                           await loadData();
-                          action.toast.show("已暂停本会话 Worker", { variant: "info" });
+                          action.toast.show(activeSet.paused ? "已恢复调度" : "已暂停调度，运行中的 Worker 可完成当前回合", { variant: "info" });
                         })
                       }
                     />
                     ) : null}
+                    {!scope.projectId && activeSet.selectedSessionId ? <Button ui={ui} size="sm" title="停止本会话所有任务" variant="danger"
+                      onPress={() => {
+                        const ticketIds = (activeSet.runtimeTickets ?? []).filter(t => !["completed", "stopped", "merged", "dropped", "closed"].includes(t.status)).map(t => t.ticketId);
+                        if (!ticketIds.length) return action.toast.show("本会话没有进行中的工单", { variant: "info" });
+                        setStopRequest({ setId: activeSet.id, sessionId: activeSet.selectedSessionId!, ticketIds });
+                      }} /> : null}
                     <Button ui={ui} size="sm" title={activeSet.deletion ? "重试删除" : "删除团队"} icon="Trash2" variant="danger" onPress={() => setDeleteOpen(true)} />
                   </View>
                 ) : null}
@@ -529,18 +535,13 @@ export function RouterScreen({
                       onOpenApprovals={() => setApprovalsOpen(true)}
                       onInspectProject={workspaceId => { ++loadVersion.current; setLoaded(false); setStack([]); setQuery(""); setScope({ sessionId: activeSet.selectedSessionId, projectId: workspaceId }); setNav("tickets"); }}
                       onJumpWorkspace={handleJumpWorkspace}
-                      onUnbindOrchestrator={activeSet.selectedSessionId && !scope.projectId ? () => action.run("unbind", async () => {
-                        await unbindOrchestrator({ setId: activeSet.id, sessionId: activeSet.selectedSessionId });
-                        await loadData();
-                        action.toast.show("已解绑协调者并暂停本会话自动派发", { variant: "info" });
-                      }) : undefined}
                       onDispatch={!scope.projectId && activeSet.selectedSessionId ? (workspaceId) => {
                         setDispatchTargetId(workspaceId);
                         setDispatchOpen(true);
                       } : undefined}
                       onToggleWire={(workspaceId, enabled) =>
                         action.run("wire", async () => {
-                          await toggleWire({ setId: activeSet.id, workspaceId, enabled });
+                          await toggleWire({ setId: activeSet.id, sessionId: activeSet.selectedSessionId, projectId: scope.projectId, workspaceId, enabled });
                           await loadData();
                         })
                       }
@@ -709,6 +710,18 @@ export function RouterScreen({
 
       {activeSet ? (
         <>
+          <Modal open={!!stopRequest} title="停止本会话所有任务" onOpenChange={open => { if (!open) setStopRequest(undefined); }}>
+            {stopRequest ? <Modal.Content>
+              <Text style={ui.body}>将停止本会话的 {stopRequest.ticketIds.length} 张未结束工单，包含总任务和项目工单。恢复调度无法撤销此操作。</Text>
+              <View style={{ flexDirection: "row", justifyContent: "flex-end", gap: 8 }}>
+                <Button ui={ui} title="取消" onPress={() => setStopRequest(undefined)} />
+                <Button ui={ui} title="确认停止" variant="danger" busy={action.busy === "stop-all"} onPress={() => action.run("stop-all", async () => {
+                  try { await stopSession(stopRequest); }
+                  finally { setStopRequest(undefined); await loadData(); }
+                })} />
+              </View>
+            </Modal.Content> : null}
+          </Modal>
           <DeleteSetModal open={deleteOpen} ui={ui} set={activeSet} onOpenChange={setDeleteOpen} onFailed={loadData} onDeleted={async next => {
             ++loadVersion.current; setScope({}); setStack([]); setQuery(""); setResults(null); setState(next);
             action.toast.show("集合已删除，项目和历史数据已保留", { variant: "success" });

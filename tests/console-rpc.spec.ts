@@ -1,6 +1,7 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
+import { initRepository } from "./git-fixture";
 import { tmpdir } from "node:os";
 
 const oldHome = process.env.PASEO_HOME;
@@ -29,7 +30,11 @@ async function boot() {
       status: "idle" as const, flowDirection: "idle" as const, lastReport: "" })),
   }));
   const paseo = { agents: { ref: () => ({ send: async () => {}, reload: async () => {}, refresh: async () => ({ agent: { provider: "codex", status: "idle" } }), backgroundWork: { list: async () => [], stop: async () => {} } }) }, create: async () => ({}) } as any;
-  const call = (name: string, input: any) => handlers.get("workspace_set.console." + name)(input, { paseo });
+  let initialized = false;
+  const call = (name: string, input: any) => {
+    if (name === "dispatch" && !initialized) { initRepository(directory); initialized = true; }
+    return handlers.get("workspace_set.console." + name)(input, { paseo });
+  };
   const callRpc = (name: string, input: any) => handlers.get(name)(input, { paseo });
   return { call, callRpc, mutatePluginState, paseo, hooks };
 }
@@ -216,6 +221,7 @@ it("stops and retries tickets and surfaces the pause problem in the overview", a
   expect((await call("sources", { setId: "set" })).items.find((item: any) => item.id === "paseo").state).toBe("paused");
   await call("executor.pause", { setId: "set", paused: false });
 
+  paseo.agents.create = vi.fn().mockRejectedValueOnce(new Error("Worker launch failed")).mockResolvedValue({});
   const { ticketId } = await call("dispatch", { setId: "set", workspaceId: "web", text: "Task" });
   const { runtimeFor } = await import("../server/paseo/manager");
   const runtime = await runtimeFor(paseo, "set");

@@ -2,6 +2,8 @@
 import type { PluginHandlerContext, PluginServerContext } from "@getpaseo/plugin/server";
 import { consoleSettingsSaveRpc, consolePolicyHistoryRpc, consolePromptsRpc, consolePromptsSaveRpc, consolePromptsPreviewRpc, consoleSourceLabelsRpc, consolePolicySyncRpc } from "../../shared/rpc";
 import { SettingsSaveSchema } from "../../shared/management";
+import { projectReadiness } from "./workspaces";
+import { projectReadinessRpc, stopSessionRpc } from "../../shared/rpc";
 import { agentInstructions } from "./agent-prompt";
 import { settingsHistory, settingsRevision, teamPrompts, saveTeamPrompts } from "./management";
 import {
@@ -163,10 +165,21 @@ export function registerConsoleRpc(server: PluginServerContext): void {
     return { removed: runtime.engine.unsubscribe(key) };
   });
   server.handle(consoleExecutorPauseRpc, async ({ sessionId, projectId, setId, paused }, { paseo }) => {
-    const runtimes = projectId ? [(await hostFor(paseo, setId, sessionId, projectId)).runtime] : await scopedRuntimes(paseo, setId, sessionId);
-    for (const runtime of runtimes) runtime.pause(paused);
+    const runtime = await runtimeFor(paseo, setId, undefined, sessionId, projectId);
+    runtime.pause(paused);
+    if (!projectId) for (const peer of await scopedRuntimes(paseo, setId, sessionId)) peer.passes.request();
     return { ok: true };
   });
+  server.handle(stopSessionRpc, async ({ setId, sessionId, projectId, ticketIds }, { paseo }) => {
+    const hosts = await ticketHosts(paseo, setId, sessionId, projectId);
+    const pending = hosts.flatMap(({ runtime, store }) => store.tickets.open().map(ticket => ({ runtime, id: ticket.id })));
+    const ids = new Set(ticketIds);
+    if (pending.length !== ids.size || pending.some(row => !ids.has(row.id))) throw new Error("工单范围已变更，请刷新后重新确认");
+    for (const { runtime, id } of pending) if (!runtime.store.tickets.get(id)?.ended) runtime.stop(id);
+    await Promise.all(hosts.map(host => host.runtime.idle()));
+    return { stopped: pending.length };
+  });
+  server.handle(projectReadinessRpc, ({ path }) => projectReadiness(path));
   server.handle(consoleDispatchRpc, async ({ sessionId, projectId, setId, workspaceId, text }, { paseo }) => {
     const { runtime } = await hostFor(paseo, setId, sessionId, projectId);
     return runtime.dispatch(workspaceId, text, undefined, undefined, undefined, { delegateToProject: true });

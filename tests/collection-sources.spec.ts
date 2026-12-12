@@ -19,7 +19,7 @@ function fixture() {
   const set: any = { id: 'set', members: [member], orchestratorAgentId: 'a', listenerSessionId: 'a', sessions: ['a', 'b'].map(id => ({ id, name: id, createdAt: '', mode: 'collection', workspaceIds: ['web'], projects: {} })) };
   const runtimes = ['a', 'b'].map(sessionId => {
     const store = new Store(join(directory, sessionId + '.sqlite')); cleanup.push(() => store.close());
-    return { sessionId, projectId: undefined, store, paused: () => false, health: { claim: () => ({ set: vi.fn() }) },
+    return { sessionId, projectId: undefined, store, allowedWorkspace: vi.fn(() => true), paused: () => false, health: { claim: () => ({ set: vi.fn() }) },
       passes: { receive: vi.fn((trigger: any) => { store.triggers.save(trigger); return 'stored'; }) },
       engine: { bindThread: vi.fn(), threadClosed: vi.fn() }, notify: vi.fn() };
   });
@@ -29,6 +29,15 @@ function fixture() {
   intake.reconcile(set);
   return { intake, runtimes, set, options, event, source: () => intake.github.get(sourceId(member))! };
 }
+it('filters new threads for disconnected projects but preserves existing conversations', async () => {
+  const f = fixture();
+  await f.source().context.receive(f.event(1));
+  f.runtimes[0].allowedWorkspace.mockReturnValue(false);
+  await f.source().context.receive(f.event(2));
+  expect(f.runtimes[0].passes.receive).toHaveBeenCalledTimes(1);
+  await f.source().context.receive(f.event(1));
+  expect(f.runtimes[0].passes.receive).toHaveBeenCalledTimes(2);
+});
 it('keeps existing thread ownership across listener switches and restart', async () => {
   const f = fixture();
   await f.source().context.receive(f.event(1));

@@ -99,6 +99,11 @@ export function SessionPicker({ ui, set, scope, onSelect, onCreated, onUpdated, 
       {settingsOpen ? (
         <View style={[ui.inset, { padding: 12, gap: 10 }]}>
           <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 8 }}>
+            <Text style={ui.hint}>本会话并发 {set.effectiveMaxWorkers ?? set.maxConcurrentWorkers} · {session.workspaceIds.map(id => {
+              const archived = session.archivedMembers?.find(m => m.workspaceId === id);
+              const name = (set.collectionMembers ?? set.members).find(m => m.workspaceId === id)?.alias;
+              return archived ? archived.alias + "（已移出）" : name ?? "历史项目";
+            }).join("、")}</Text>
             <Text style={[ui.hint, { flexGrow: 1 }]}>{listenerName ? `GitHub 新任务接收会话：${listenerName}` : "暂无会话接收 GitHub 新任务"}</Text>
             <Button ui={ui} size="sm" title={listener === session.id ? "停止接收" : "设为接收会话"} busy={action.busy === "listen"} disabled={action.busy !== null} onPress={() => action.run("listen", async () => {
               await listen({ setId: set.id, sessionId: listener === session.id ? null : session.id });
@@ -113,7 +118,7 @@ export function SessionPicker({ ui, set, scope, onSelect, onCreated, onUpdated, 
     </> : (
       <View style={{ alignItems: "flex-start", gap: 10 }}>
         <Text style={ui.hint}>创建协调会话后，即可向团队派发任务。</Text>
-        <Button ui={ui} title="创建协调会话" icon="Plus" variant="primary" onPress={() => setCreating(true)} />
+        <Button ui={ui} title="创建第一个协调会话" icon="Plus" variant="primary" onPress={() => setCreating(true)} />
       </View>
     )}
     <Modal open={creating} title="创建协调会话" onOpenChange={open => { if (!open) closeCreate(); }}>

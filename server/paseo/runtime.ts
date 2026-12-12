@@ -1,7 +1,8 @@
 /** Paseo platform adapter for the vendored Superagent Engine, Store, Effects and Passes. */
 import type { PluginHandlerContext, PluginTurnOutcome } from "@getpaseo/plugin/server";
 import { mkdirSync, existsSync, realpathSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { requireProject } from "./workspaces";
+import { dirname, join, resolve } from "node:path";
 import { randomUUID } from "node:crypto";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
@@ -33,6 +34,8 @@ interface Options {
   set: WorkspaceSet;
   paseo: Paseo;
   directory: string;
+  workRoot?: string;
+  sessionPaused?: () => boolean;
   settingsOrigin?: SettingsOrigin;
   sessionId?: string;
   projectId?: string;
@@ -81,7 +84,7 @@ export class PaseoRuntime {
     this.effects = new Effects(this.store, this.health);
     this.slots = options.slots ?? new WorkerSlots(() => [...this.busy], () => this.options.set.maxConcurrentWorkers);
     const scope = { scope: ({ source, meta }: { source: string; meta: Record<string, unknown> }) =>
-      source.startsWith("github-") ? (this.github?.scope({ source, meta }) || { listened: false as const, reason: "source_starting" }) : source === "paseo" && this.options.set.members.some(member => member.workspaceId === meta.workspaceId && member.wireEnabled && !member.manuallyStopped)
+      source.startsWith("github-") ? (this.github?.scope({ source, meta }) || { listened: false as const, reason: "source_starting" }) : source === "paseo" && this.canContinue(String(meta.workspaceId))
         ? { listened: true as const, observed: false } : { listened: false as const, reason: "workspace_not_enabled" } };
     const outbox = this.outbox = new Outbox({ store: this.store, effects: this.effects, commands: undefined,
       paused: () => this.paused(), sources: {
@@ -134,7 +137,9 @@ export class PaseoRuntime {
       },
       prepareTicket: (ticket, outcome) => ({ ...ticket, execution: {
         name: `${outcome.name || "task"}-${ticket.id.slice(0, 12)}`,
-        directory: join(options.directory, "work", ticket.id), assignment: outcome.note || "",
+        directory: options.workRoot
+          ? join(options.workRoot, key(options.set.id, options.sessionId ?? "", options.projectId ?? "", ticket.id).slice(0, 20))
+          : join(options.directory, "work", ticket.id), assignment: outcome.note || "",
       } }),
     });
     this.effects.handle("launch", payload => this.launch(payload.ticketId, payload.assignmentId),
@@ -178,6 +183,15 @@ export class PaseoRuntime {
   get events(): RuntimeEventBus | undefined { return this.options.eventBus; }
   activeWorkerIds(): string[] { return this.isControl ? [] : [...this.busy]; }
   parentAllowed(meta: Record<string, unknown>): boolean { return typeof meta.parentTicketId !== "string" || !this.options.parentActive || this.options.parentActive(meta.parentTicketId); }
+  usedSlots(): number { return this.slots.used(); }
+  canContinue(workspaceId: string): boolean {
+    return this.allowedWorkspace(workspaceId) || this.options.set.members.some(member => member.workspaceId === workspaceId && member.routingPaused);
+  }
+  async checkProject(workspaceId: string) {
+    const member = this.options.set.members.find(item => item.workspaceId === workspaceId);
+    if (!member || !this.allowedWorkspace(workspaceId)) throw new Error("项目已停用或不属于当前会话");
+    if (!this.options.prepareWorkspace) await requireProject(member.cwd);
+  }
   allowedWorkspace(workspaceId: string): boolean { return this.options.set.members.some(member => member.workspaceId === workspaceId && member.wireEnabled && !member.manuallyStopped && (!this.projectId || member.workspaceId === this.projectId)); }
 
   routingProjects() {
@@ -218,7 +232,7 @@ export class PaseoRuntime {
     for (const ticket of this.store.tickets.open()) {
       const origin = this.store.triggers.get(ticket.origin.triggerId)!;
       if (!set.members.some(member => member.workspaceId === origin.meta.workspaceId && member.cwd === origin.meta.cwd
-        && member.wireEnabled && !member.manuallyStopped
+        && (member.routingPaused || (member.wireEnabled && !member.manuallyStopped))
         && (!origin.source.startsWith("github-") || (member.github?.enabled && sourceId(member) === origin.source)))) this.stop(ticket.id);
     }
     const previousCoordinator = this.coordinatorAgentId;
@@ -237,7 +251,8 @@ export class PaseoRuntime {
     this.passes.request();
   }
 
-  paused(): boolean { return this.closed || this.store.settings().paused; }
+  sessionPaused(): boolean { return this.options.sessionPaused?.() ?? this.store.settings().paused; }
+  paused(): boolean { return this.closed || this.store.settings().paused || this.sessionPaused(); }
   saveManagement(settings: Settings, revision: number, source: SettingsOrigin = "panel"): void {
     if (settingsRevision(this.store) !== revision) throw new Error("配置已变更，请重新加载后保存");
     const before = this.store.settings();
@@ -260,7 +275,7 @@ export class PaseoRuntime {
     const origin = this.store.triggers.get(ticket.origin.triggerId)!;
     const workspaceId = origin.meta.workspaceId;
     const member = this.options.set.members.find(item => item.workspaceId === workspaceId);
-    if (!member || member.cwd !== origin.meta.cwd || !member.wireEnabled || member.manuallyStopped) throw new Later("Workspace is not enabled");
+    if (!member || member.cwd !== origin.meta.cwd || !this.canContinue(member.workspaceId)) throw new Later("Workspace is not enabled");
     return member;
   }
   private summarizeTitle(text: string, explicitTitle?: string): string {
@@ -316,10 +331,12 @@ export class PaseoRuntime {
     const origin = this.store.triggers.get(ticket.origin.triggerId)!;
     if (origin.source.startsWith("github-") && (await workspaceRepository(member.cwd))?.toLowerCase() !== String(origin.meta.repository).toLowerCase()) throw new Error("本地 origin 已改变，与任务授权的 GitHub 仓库不一致");
     const directory = ticket.execution!.directory;
-    mkdirSync(join(this.options.directory, "work"), { recursive: true });
+    mkdirSync(dirname(directory), { recursive: true });
     if (!existsSync(directory)) {
-      await run("git", ["-C", member.cwd, "worktree", "add", "-b", `superagent/${this.sessionId ? key(this.sessionId, this.projectId || "").slice(0, 12) + "/" : ""}${ticket.execution!.name}`, directory, "HEAD"],
+      const head = await requireProject(member.cwd);
+      await run("git", ["-C", member.cwd, ...(process.platform === "win32" ? ["-c", "core.longpaths=true"] : []), "worktree", "add", "-b", `superagent/${this.sessionId ? key(this.sessionId, this.projectId || "").slice(0, 12) + "/" : ""}${ticket.execution!.name}`, directory, head],
         { windowsHide: true, timeout: 60000 });
+      this.store.set(`paseo:base:${ticket.id}`, head);
     }
     const { stdout } = await run("git", ["-C", directory, "rev-parse", "--show-toplevel"], { windowsHide: true });
     const samePath = (a: string, b: string) => {
@@ -340,7 +357,7 @@ export class PaseoRuntime {
     const ticket = this.store.tickets.get(ticketId);
     if (!ticket || !liveTicket(ticket) || latestAssignment(ticket)?.id !== assignmentId || latestAssignment(ticket)?.state !== "pending") return;
     const origin = this.store.triggers.get(ticket.origin.triggerId);
-    if (origin && (!this.allowedWorkspace(String(origin.meta.workspaceId)) || !this.parentAllowed(origin.meta))) { this.engine.stopTicket(ticketId); return; }
+    if (origin && !origin.meta.teamTask && (!this.canContinue(String(origin.meta.workspaceId)) || !this.parentAllowed(origin.meta))) { this.engine.stopTicket(ticketId); return; }
     if (this.isControl) {
       const agentId = this.coordinatorAgentId;
       if (!agentId) throw new Later("No coordinator bound");
@@ -529,7 +546,8 @@ export class PaseoRuntime {
   }
   project(set: WorkspaceSet): WorkspaceSet {
     const tickets = this.store.tickets.list();
-    return { ...set, members: set.members.map(member => {
+    return { ...set, paused: this.store.settings().paused, sessionPaused: this.sessionPaused(),
+      effectiveMaxWorkers: this.store.settings().executor.maxWorkers, members: set.members.map(member => {
       const ticket = tickets.find(item => this.store.triggers.get(item.origin.triggerId)?.meta.workspaceId === member.workspaceId);
       if (!ticket) return member;
       const stage = ticketStage(ticket), report = latestReport(ticket);

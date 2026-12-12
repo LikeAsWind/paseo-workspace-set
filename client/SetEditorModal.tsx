@@ -2,6 +2,7 @@ import { Modal, TextInput } from "@getpaseo/plugin/client/ui";
 import { useState } from "react";
 import { Text, View } from "react-native";
 import { projectPathKey } from "../shared/project-path";
+import { ProjectReadiness } from "./ProjectReadiness";
 import { ProjectDirectoryPicker } from "./ProjectDirectoryPicker";
 import { WORKER_RULE_TEMPLATE, type WorkspaceRole, type WorkspaceSet } from "../shared/schema";
 import { Button, Glyph, Pill, Press, Switch, useAction, type Ui } from "./ui";
@@ -117,6 +118,12 @@ function EditorForm({ ui, initialSet, onOpenChange, onSave }: Omit<SetEditorModa
               <Button ui={ui} size="sm" title="添加项目目录" icon="FolderPlus" disabled={!!action.busy}
                 onPress={() => setChoosingDirectory(true)} />
             </View>
+            <Text style={ui.hint}>未就绪的目录可以先保存，执行任务前需完成 Git 首次提交。</Text>
+            {initialSet?.sessions?.length ? <Text style={ui.hint}>新增项目用于新会话。移出项目后，历史会话保留记录，在途工单继续执行。</Text> : null}
+            {initialSet?.members.filter(m => !projects.some(p => p.workspaceId === m.workspaceId)).map(member => {
+              const affected = initialSet.sessions?.filter(s => s.workspaceIds.includes(member.workspaceId)).map(s => s.name);
+              return affected?.length ? <Text key={member.workspaceId} style={ui.error}>{member.alias} 将停止接收新任务 · {affected.join("、")}</Text> : null;
+            })}
             {!projects.length ? <View style={[ui.inset, { padding: 12 }]}>
               <Text accessibilityLiveRegion="polite" style={submitted ? ui.error : ui.hint}>
                 {submitted ? "请至少添加一个项目目录。" : "选择团队要协作的项目所在目录。"}
@@ -132,6 +139,7 @@ function EditorForm({ ui, initialSet, onOpenChange, onSave }: Omit<SetEditorModa
                     <View style={{ flex: 1, minWidth: 0, gap: 3 }}>
                       <Text numberOfLines={1} style={ui.bodyStrong}>{project.alias}</Text>
                       <Text numberOfLines={1} ellipsizeMode="middle" style={ui.hint}>{project.cwd}</Text>
+                      <ProjectReadiness ui={ui} path={project.cwd} />
                     </View>
                     <Press ui={ui} role="button" label={`${project.alias} 的项目规则`} state={{ expanded }}
                       onPress={() => setExpandedProject(expanded ? null : key)}
@@ -181,7 +189,7 @@ function EditorForm({ ui, initialSet, onOpenChange, onSave }: Omit<SetEditorModa
             </Press>
             {executionOpen ? <View style={{ gap: 10, paddingBottom: 12 }}>
               <View style={{ gap: 5, maxWidth: 240 }}>
-                <Text style={ui.label}>最大并发 Worker（1–16）</Text>
+                <Text style={ui.label}>新会话默认并发 Worker（1–16）</Text>
                 <TextInput accessibilityLabel="最大并发 Worker" keyboardType="numeric" editable={!action.busy}
                   style={ui.input} value={maxWorkers} onChangeText={setMaxWorkers} />
                 {submitted && !validConcurrency ? <Text accessibilityLiveRegion="polite" style={ui.error}>请输入 1–16 的整数。</Text> : null}

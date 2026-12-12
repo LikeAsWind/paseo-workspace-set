@@ -18,5 +18,13 @@ export function sessionView(set: WorkspaceSet, id?: string, projectId?: string):
     orchestratorWorkspaceId: session.workspaceId || set.coordinationWorkspaceId || set.orchestratorWorkspaceId,
     orchestratorAgentId: projectId ? session.projects[projectId] : session.agentId || session.id, projectWorkspaceId: projectId,
     collectionMembers: set.members,
-    members: set.members.filter(member => session.workspaceIds.includes(member.workspaceId) && (!projectId || member.workspaceId === projectId)) };
+    members: session.workspaceIds.flatMap(workspaceId => {
+      if (projectId && workspaceId !== projectId) return [];
+      const archived = session.archivedMembers?.find(member => member.workspaceId === workspaceId);
+      const member = archived ?? set.members.find(member => member.workspaceId === workspaceId);
+      if (!member) return [];
+      return archived || session.disabledWorkspaceIds?.includes(workspaceId)
+        ? [{ ...member, archived: !!archived, routingPaused: true, wireEnabled: false }]
+        : [member];
+    }) };
 }

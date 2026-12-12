@@ -152,15 +152,6 @@ export const consoleEventsRpc = defineRpc({
   output: RuntimeEventsResponseSchema,
 });
 
-export const unbindOrchestratorRpc = defineRpc({
-  name: "workspace_set.orchestrator.unbind",
-  input: z.object({
-    setId: z.string().min(1),
-    sessionId: z.string().optional(),
-  }),
-  output: WorkspaceSetSchema,
-});
-
 export const bindOrchestratorRpc = defineRpc({
   name: "workspace_set.orchestrator.bind",
   input: z.object({
@@ -267,6 +258,16 @@ export const consoleTriggerRequeueRpc = defineRpc({ name: "workspace_set.console
 export const consoleDecisionDismissRpc = defineRpc({ name: "workspace_set.console.decision.dismiss", input: setIdInput.extend({ decisionId: z.string() }), output: z.object({ ok: z.boolean() }) });
 export const consoleThreadUnsubscribeRpc = defineRpc({ name: "workspace_set.console.thread.unsubscribe", input: setIdInput.extend({ key: z.string() }), output: z.object({ removed: z.boolean() }) });
 export const consoleExecutorPauseRpc = defineRpc({ name: "workspace_set.console.executor.pause", input: setIdInput.extend({ paused: z.boolean() }), output: z.object({ ok: z.boolean() }) });
+export const projectReadinessRpc = defineRpc({
+  name: "workspace_set.project.readiness",
+  input: z.object({ path: z.string().min(1) }),
+  output: z.object({ ready: z.boolean(), message: z.string() }),
+});
+export const stopSessionRpc = defineRpc({
+  name: "workspace_set.session.stop",
+  input: setIdInput.extend({ sessionId: z.string().min(1), ticketIds: z.array(z.string()).min(1) }),
+  output: z.object({ stopped: z.number() }),
+});
 export const consoleDispatchRpc = defineRpc({
   name: "workspace_set.console.dispatch",
   input: setIdInput.extend({ workspaceId: z.string().min(1), text: z.string().min(1).max(8000) }),

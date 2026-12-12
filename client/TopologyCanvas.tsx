@@ -36,7 +36,6 @@ export interface TopologyCanvasProps {
   onModeChange: (mode: "live" | "replay") => void;
   onJumpWorkspace: (member: WorkspaceMember) => void;
   onToggleWire: (workspaceId: string, nextEnabled: boolean) => void;
-  onUnbindOrchestrator?: () => void;
   onDispatch?: (workspaceId?: string) => void;
   onOpenAgent?: (agentId: string) => void;
   onInspectProject?: (workspaceId: string) => void;
@@ -436,7 +435,6 @@ export function TopologyCanvas({
   onModeChange,
   onJumpWorkspace,
   onToggleWire,
-  onUnbindOrchestrator,
   onDispatch,
   onOpenAgent,
   onInspectProject,
@@ -1402,9 +1400,6 @@ export function TopologyCanvas({
                 {set.orchestratorAgentId && onOpenAgent ? (
                   <Button ui={ui} size="sm" title="打开协调会话" icon="ArrowUpRight" variant="primary" onPress={() => openOutsideFullscreen(() => onOpenAgent(set.orchestratorAgentId!))} />
                 ) : null}
-                {set.orchestratorAgentId && onUnbindOrchestrator ? (
-                  <Button ui={ui} size="sm" title="解绑" variant="danger" onPress={() => openOutsideFullscreen(onUnbindOrchestrator)} />
-                ) : null}
               </View>
             </View>
           ) : selectedMember ? (
@@ -1419,13 +1414,13 @@ export function TopologyCanvas({
                 <Text style={ui.hint}>首次委派时会创建项目协调器和对应会话。</Text>
               ) : null}
               <Text style={ui.hint}>当前范围关联事件：{projectEvents.length} 条</Text>
-              <Switch
+              {selectedMember.archived ? <Text style={ui.hint}>已移出团队，保留历史工单和在途任务。</Text> : <Switch
                 ui={ui}
                 value={selectedMember.wireEnabled}
                 accessibilityLabel={`${selectedMember.alias} 路由开关`}
-                label="参与团队调度"
+                label="在本会话接收新任务"
                 onChange={(enabled) => onToggleWire(selectedMember.workspaceId, enabled)}
-              />
+              />}
               <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
                 <Button ui={ui} size="sm" title="打开仓库" icon="ArrowUpRight" onPress={() => openOutsideFullscreen(() => onJumpWorkspace({ ...selectedMember, workerAgentId: null }))} />
                 {projects[selectedMember.workspaceId] && onOpenAgent ? (

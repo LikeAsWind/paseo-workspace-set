@@ -46,7 +46,8 @@ function bootstrap(paseo: Paseo, set: WorkspaceSet, origin?: SettingsOrigin, sta
     }
     const legacy = !session || session.mode === "legacy";
     const path = legacy && !projectId ? directory : join(directory, "sessions", key(session!.id), ...(projectId ? ["projects", key(projectId)] : []));
-    runtime = new PaseoRuntime({ set: view, paseo, directory: path, settingsOrigin: origin,
+    runtime = new PaseoRuntime({ set: view, paseo, directory: path, settingsOrigin: origin, workRoot: join(DATA_DIR, "wt"),
+      sessionPaused: projectId ? () => !!group!.runtimes.get(scopeKey(session!.id))?.paused() : undefined,
       sessionId: legacy ? undefined : session!.id, projectId, control: session?.mode === "collection" && !projectId,
       requesterAgentId: projectId ? session!.agentId || session!.id : undefined,
       workerLimit: projectId ? () => group!.runtimes.get(scopeKey(session!.id))!.store.settings().executor.maxWorkers : undefined,
@@ -92,7 +93,7 @@ async function ensureProjectRuntime(paseo: Paseo, setId: string, sessionId: stri
     if (!runtime.store.get("paseo:activated")) { await paseo.agents.ref(session.projects[projectId]).reload(); runtime.store.set("paseo:activated", true); }
     return runtime;
   }
-  const member = set.members.find(member => member.workspaceId === projectId && member.wireEnabled && !member.manuallyStopped);
+  const member = sessionView(set, sessionId).members.find(member => member.workspaceId === projectId && member.wireEnabled && !member.manuallyStopped);
   if (!member || !session.workspaceIds.includes(projectId)) throw new Error("项目已停用或不属于当前会话");
   const parent = await paseo.agents.ref(session.agentId || session.id).refresh();
   const provider = parent?.agent.model ? parent.agent.provider + "/" + parent.agent.model : undefined;

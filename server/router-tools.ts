@@ -73,14 +73,16 @@ function wrap(setId: string, definition: Tool, runtime: PaseoRuntime, ticketId?:
         for (const item of (input as { decisions?: { kind: string; trigger_id: string }[] }).decisions ?? []) {
           if (["accept", "attach"].includes(item.kind)) {
             const trigger = runtime.store.triggers.get(item.trigger_id);
-            if (trigger && (!runtime.allowedWorkspace(String(trigger.meta.workspaceId)) || !runtime.parentAllowed(trigger.meta))) throw new Error("项目已停用或总任务已结束");
+            if (runtime.store.get("paseo:replaced:" + item.trigger_id)) throw new Error("委派已被新的评估替代");
+            if (runtime.paused()) throw new Error("当前调度已暂停");
+            if (trigger && (!runtime.canContinue(String(trigger.meta.workspaceId)) || !runtime.parentAllowed(trigger.meta))) throw new Error("项目已停用或总任务已结束");
           }
         }
       }
       if (ticketId) {
         const ticket = runtime.store.tickets.get(ticketId)!;
         const trigger = runtime.store.triggers.get(ticket.origin.triggerId)!;
-        if (!runtime.allowedWorkspace(String(trigger.meta.workspaceId)) || !runtime.parentAllowed(trigger.meta)) throw new Error("项目已停用或总任务已结束");
+        if (!runtime.canContinue(String(trigger.meta.workspaceId)) || !runtime.parentAllowed(trigger.meta)) throw new Error("项目已停用或总任务已结束");
       }
       const result = await definition.execute(input, signal);
       runtime.passes.request();
