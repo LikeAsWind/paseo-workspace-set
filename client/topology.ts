@@ -14,6 +14,27 @@ export function eventRoute(event: Event, members: ReadonlySet<string>) {
 
 export type EventRoute = NonNullable<ReturnType<typeof eventRoute>>;
 
+type Point = { x: number; y: number };
+
+export function flightPose(start: Point, a: Point, b: Point, end: Point, progress: number, reverse: boolean) {
+  const t = reverse ? 1 - progress : progress;
+  const u = 1 - t;
+  // The last two points in de Casteljau's construction also give the tangent.
+  const leftX = u * u * start.x + 2 * u * t * a.x + t * t * b.x;
+  const leftY = u * u * start.y + 2 * u * t * a.y + t * t * b.y;
+  const rightX = u * u * a.x + 2 * u * t * b.x + t * t * end.x;
+  const rightY = u * u * a.y + 2 * u * t * b.y + t * t * end.y;
+  const dx = reverse ? leftX - rightX : rightX - leftX;
+  const dy = reverse ? leftY - rightY : rightY - leftY;
+  return {
+    x: u * leftX + t * rightX,
+    y: u * leftY + t * rightY,
+    facing: dx < 0 ? -1 : 1,
+    pitch: Math.atan2(dy, Math.abs(dx)) * 0.7,
+    scale: Math.min(1, 6 * progress, 6 * (1 - progress)),
+  };
+}
+
 // The event bus falls back to the session or team ID when there is no actual trace.
 export function traceEvents(events: Event[], focus: Event) {
   const explicit = focus.traceId !== focus.sessionId && focus.traceId !== focus.setId;

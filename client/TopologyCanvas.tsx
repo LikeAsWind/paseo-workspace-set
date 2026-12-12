@@ -21,7 +21,7 @@ import {
   Switch,
   type Ui,
 } from "./ui";
-import { cadence, eventRoute, fitNodes, traceEvents, type EventRoute } from "./topology";
+import { cadence, eventRoute, fitNodes, flightPose, traceEvents, type EventRoute } from "./topology";
 
 export interface TopologyCanvasProps {
   ui: Ui;
@@ -91,27 +91,28 @@ type FullscreenDocument = {
   removeEventListener: (type: "fullscreenchange", listener: () => void) => void;
 };
 type VisualQuality = "high" | "balanced" | "minimal";
+type FlightBatch = { routes: EventRoute[]; started: number; duration: number };
 
 interface Canvas2DContextLike {
   clearRect(x: number, y: number, w: number, h: number): void;
   save(): void;
   restore(): void;
   scale(x: number, y: number): void;
+  translate(x: number, y: number): void;
+  rotate(angle: number): void;
   beginPath(): void;
+  lineTo(x: number, y: number): void;
   moveTo(x: number, y: number): void;
   bezierCurveTo(cp1x: number, cp1y: number, cp2x: number, cp2y: number, x: number, y: number): void;
   arc(x: number, y: number, r: number, startAngle: number, endAngle: number): void;
   stroke(): void;
   fill(): void;
   setLineDash(segments: number[]): void;
-  lineDashOffset: number;
   strokeStyle: string;
   fillStyle: string;
   lineWidth: number;
   lineCap: string;
   globalAlpha: number;
-  shadowColor: string;
-  shadowBlur: number;
 }
 
 interface HtmlCanvasLike {
@@ -120,14 +121,65 @@ interface HtmlCanvasLike {
   getContext(type: "2d"): Canvas2DContextLike | null;
 }
 
-function evalCubic(p0: Point, p1: Point, p2: Point, p3: Point, t: number): Point {
-  const u = 1 - t;
-  const tt = t * t;
-  const uu = u * u;
-  return {
-    x: uu * u * p0.x + 3 * uu * t * p1.x + 3 * u * tt * p2.x + tt * t * p3.x,
-    y: uu * u * p0.y + 3 * uu * t * p1.y + 3 * u * tt * p2.y + tt * t * p3.y,
-  };
+function drawBird(ctx: Canvas2DContextLike, pose: ReturnType<typeof flightPose>, elapsed: number, ink: string, ui: Ui) {
+  if (pose.scale <= 0) return;
+  ctx.save();
+  ctx.translate(pose.x, pose.y);
+  ctx.scale(pose.facing * pose.scale, pose.scale);
+  ctx.rotate(pose.pitch);
+  ctx.setLineDash([]);
+  const flap = Math.cos(elapsed * Math.PI / 115);
+  const tip = -3 - 11 * flap;
+  const sweep = -10 - 3 * (1 - Math.abs(flap));
+  const body = ui.c.foreground;
+  const bib = ui.c.surface0;
+
+  // Far wing, forked tail and beak.
+  ctx.fillStyle = body;
+  ctx.beginPath();
+  ctx.moveTo(0, 0);
+  ctx.bezierCurveTo(3, tip * 0.4, 0, tip, sweep + 5, tip * 0.9);
+  ctx.lineTo(-2, 0);
+  ctx.moveTo(-4, -1);
+  ctx.lineTo(-15, -4);
+  ctx.lineTo(-10, 0);
+  ctx.lineTo(-15, 3);
+  ctx.lineTo(-4, 1);
+  ctx.moveTo(8, -4);
+  ctx.lineTo(13, -2);
+  ctx.lineTo(8, -1);
+  ctx.strokeStyle = bib;
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+  ctx.fill();
+
+  ctx.beginPath();
+  ctx.moveTo(-8, 0);
+  ctx.bezierCurveTo(-5, -3, 0, -3, 3, -5);
+  ctx.bezierCurveTo(7, -8, 11, -5, 9, 0);
+  ctx.bezierCurveTo(7, 6, -2, 6, -8, 0);
+  ctx.stroke();
+  ctx.fill();
+  ctx.fillStyle = bib;
+  ctx.beginPath();
+  ctx.moveTo(-4, 1);
+  ctx.bezierCurveTo(1, 2, 4, -2, 8, -1);
+  ctx.bezierCurveTo(6, 5, 0, 5, -4, 1);
+  ctx.fill();
+  ctx.beginPath();
+  ctx.arc(6.8, -3.7, 0.95, 0, Math.PI * 2);
+  ctx.fill();
+
+  // The near wing folds back on each upstroke.
+  ctx.beginPath();
+  ctx.moveTo(3, -1);
+  ctx.bezierCurveTo(1, tip * 0.6, -3, tip, sweep, tip);
+  ctx.bezierCurveTo(-8, tip * 0.45, -8, 1, -2, 1);
+  ctx.lineTo(3, -1);
+  ctx.stroke();
+  ctx.fillStyle = ink;
+  ctx.fill();
+  ctx.restore();
 }
 
 function bezierControls(p0: Point, p3: Point): [Point, Point] {
@@ -185,15 +237,11 @@ function EventFlowCanvas({
   focusId: string | null;
   matchedMemberIds: Set<string> | null;
   routes: EventRoute[];
-  pulses: EventRoute[];
+  pulses: FlightBatch | null;
   quality: VisualQuality;
   pageVisible: boolean;
 }) {
   const canvas = useRef<HtmlCanvasLike | null>(null);
-  const started = useRef(0);
-  useEffect(() => {
-    started.current = Date.now();
-  }, [pulses]);
 
   useEffect(() => {
     const el = canvas.current;
@@ -205,8 +253,10 @@ function EventFlowCanvas({
     if (el.height !== Math.round(height * dpr)) el.height = Math.round(height * dpr);
     let frame = 0;
     const draw = () => {
-      const progress = (Date.now() - started.current) / 780;
-      const animate = quality !== "minimal" && pulses.length > 0 && progress < 1;
+      const elapsed = pulses ? Date.now() - pulses.started : 0;
+      const progress = pulses ? elapsed / pulses.duration : 1;
+      const animate = quality !== "minimal" && progress < 1;
+      const birds: { pose: ReturnType<typeof flightPose>; ink: string }[] = [];
       ctx.save();
       ctx.scale(dpr, dpr);
       ctx.clearRect(0, 0, width, height);
@@ -219,7 +269,7 @@ function EventFlowCanvas({
         const projectColor = projectColors.get(id) ?? ui.c.accent;
         const color = !member.wireEnabled ? ui.c.foregroundMuted : member.manuallyStopped ? ui.c.statusWarning
           : member.status === "blocked" ? ui.c.statusDanger : projectColor;
-        const signals = animate && !dim ? pulses.filter(item => item.memberId === id) : [];
+        const signals = animate && pulses && !dim ? pulses.routes.filter(item => item.memberId === id) : [];
         const curve = (from: Rect, to: Rect, anchor?: EventRoute["anchorKey"], second = false) => {
           const start = { x: from.x + from.width, y: from.y + from.height / 2 };
           const end = { x: to.x, y: to.y + to.height / 2 };
@@ -244,22 +294,15 @@ function EventFlowCanvas({
           dot(start, 2.4, color);
           dot(end, 2.4, color);
           for (const signal of active) {
-            const t = signal.reverse ? 1 - progress : progress;
-            const local = !anchor && rule ? t * 2 - (second ? 1 : 0) : t;
+            // A coordinator receives one hop and hands off the next at its opposite port.
+            const hop = second !== signal.reverse ? 1 : 0;
+            const local = !anchor && rule ? progress * 2 - hop : progress;
             if (local < 0 || local > 1) continue;
+            const pose = flightPose(start, a, b, end, local, signal.reverse);
             const ink = signal.kind === "error" ? ui.c.statusDanger : color;
-            if (quality === "high") {
-              for (let i = 4; i > 0; i--) {
-                const tail = local + (signal.reverse ? 1 : -1) * i * 0.055;
-                if (tail < 0 || tail > 1) continue;
-                ctx.globalAlpha = 0.8 - i * 0.15;
-                dot(evalCubic(start, a, b, end, tail), 3.5 - i * 0.5, ink);
-              }
-              ctx.shadowColor = ink;
-              ctx.shadowBlur = 7;
-            }
             ctx.globalAlpha = 1;
-            dot(evalCubic(start, a, b, end, local), 3.6, ink);
+            if (quality === "high") birds.push({ pose, ink });
+            else dot(pose, 3.6, ink);
           }
           ctx.restore();
         };
@@ -270,6 +313,8 @@ function EventFlowCanvas({
           if (anchor && anchorRects[anchor]) curve(worker, anchorRects[anchor], anchor);
         }
       }
+      // Paint after every wire so crossings never cover a bird in flight.
+      for (const { pose, ink } of birds) drawBird(ctx, pose, elapsed, ink, ui);
       ctx.restore();
       if (animate) frame = globalThis.requestAnimationFrame(draw);
     };
@@ -446,7 +491,7 @@ export function TopologyCanvas({
   const [pathTraceMode, setPathTraceMode] = useState(false);
   const [quality, setQuality] = useState<VisualQuality>("high");
   const [toolsOpen, setToolsOpen] = useState(false);
-  const [pulses, setPulses] = useState<EventRoute[]>([]);
+  const [pulses, setPulses] = useState<FlightBatch | null>(null);
   const [viewportWidth, setViewportWidth] = useState(0);
   const stacked = ui.compact || (viewportWidth > 0 && viewportWidth < (collection ? 940 : 700));
 
@@ -517,8 +562,12 @@ export function TopologyCanvas({
       const route = eventRoute(evt, memberIds);
       if (route) batch.set(route.memberId + ":" + route.anchorKey, route);
     }
-    setPulses([...batch.values()]);
-  }, [liveEvents, mode, memberIds, replayEvent]);
+    setPulses(batch.size ? {
+      routes: [...batch.values()],
+      started: Date.now(),
+      duration: replayEvent ? 900 / replaySpeed : 1350,
+    } : null);
+  }, [liveEvents, mode, memberIds, replayEvent, replaySpeed]);
 
   // Global window pointer listeners for smooth node dragging and canvas panning on Web.
   useEffect(() => {
@@ -937,7 +986,7 @@ export function TopologyCanvas({
               <Button ui={ui} size="sm" title="重置布局" disabled={!hasTransforms} onPress={resetLayout} />
               <Button ui={ui} size="sm" title={minimapOpen ? "收起缩略图" : "显示缩略图"} icon="Map" onPress={() => setMinimapOpen(open => !open)} />
               <Button ui={ui} size="sm" disabled={reducedMotion}
-                title={reducedMotion ? "系统已减少动态效果" : quality === "high" ? "动效 · 完整" : quality === "balanced" ? "动效 · 简洁" : "动效 · 静态"}
+                title={reducedMotion ? "系统已减少动态效果" : quality === "high" ? "动效 · 飞鸟" : quality === "balanced" ? "动效 · 光点" : "动效 · 静态"}
                 onPress={() => setQuality(q => q === "high" ? "balanced" : q === "balanced" ? "minimal" : "high")} />
               <Text style={ui.hint}>拖动画布平移 · Ctrl / ⌘ + 滚轮缩放</Text>
             </View>

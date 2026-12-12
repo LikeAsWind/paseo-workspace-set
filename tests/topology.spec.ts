@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { cadence, eventRoute, fitNodes, traceEvents } from "../client/topology";
+import { cadence, eventRoute, fitNodes, flightPose, traceEvents } from "../client/topology";
 import type { RuntimeEventEnvelope } from "../shared/events";
 
 const ids = new Set(["api", "web"]);
@@ -17,6 +17,21 @@ it("never emits project traffic for a team-only update or an out-of-scope projec
   expect(eventRoute(event({ eventType: "blackboard.read", source: "blackboard", target: "web" }), ids))
     .toMatchObject({ memberId: "web", anchorKey: "blackboard", reverse: true });
   expect(eventRoute(event({ eventType: "agent.report", source: "web" }), ids)).toMatchObject({ memberId: "web", reverse: true });
+});
+
+it("flies along the wire tangent and turns around for a report without flipping upside down", () => {
+  const curve = [{ x: 0, y: 0 }, { x: 36, y: 0 }, { x: 4, y: 90 }, { x: 40, y: 90 }] as const;
+  const outbound = flightPose(...curve, 0.5, false);
+  const returning = flightPose(...curve, 0.5, true);
+  expect(outbound).toMatchObject({ x: 20, y: 45, facing: 1, scale: 1 });
+  expect(returning).toMatchObject({ x: 20, y: 45, facing: -1, scale: 1 });
+  expect(outbound.pitch).toBeGreaterThan(0);
+  expect(outbound.pitch).toBeLessThan(Math.PI / 2);
+  expect(returning.pitch).toBeCloseTo(-outbound.pitch);
+  expect(flightPose(...curve, 0, false)).toMatchObject({ ...curve[0], scale: 0 });
+  expect(flightPose(...curve, 1, false)).toMatchObject({ ...curve[3], scale: 0 });
+  expect(flightPose(...curve, 0, true)).toMatchObject({ ...curve[3], scale: 0 });
+  expect(flightPose(...curve, 1, true)).toMatchObject({ ...curve[0], scale: 0 });
 });
 
 it("traces a single ticket or explicit trace without conflating unrelated events in one session", () => {
