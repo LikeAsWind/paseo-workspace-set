@@ -395,7 +395,7 @@ export function Press({
   role: AccessibilityRole;
   label?: string;
   state?: AccessibilityState;
-  onPress: () => void;
+  onPress: NonNullable<PressableProps["onPress"]>;
   onLayout?: PressableProps["onLayout"];
   onHoverIn?: PressableProps["onHoverIn"];
   onHoverOut?: PressableProps["onHoverOut"];
@@ -929,25 +929,6 @@ export function DeterminateProgress({
         <Text style={[ui.hint, { fontVariant: ["tabular-nums"] }]}>{completed}/{total}</Text>
       </View>
       <ProgressBar ui={ui} progress={ratio} tone={completed >= total && total > 0 ? "success" : "accent"} />
-    </View>
-  );
-}
-
-export function IndeterminateBar({ ui, label }: { ui: Ui; label?: string }) {
-  return (
-    <View style={{ gap: 4 }}>
-      {label ? <Text style={ui.hint}>{label}</Text> : null}
-      <View style={{ height: 4, width: "100%", borderRadius: 999, backgroundColor: ui.c.surface2, overflow: "hidden" }}>
-        <View
-          {...(Platform.OS === "web" ? ({ className: "ws-indeterminate-bar" } as object) : {})}
-          style={{
-            height: "100%",
-            width: "100%",
-            borderRadius: 999,
-            backgroundColor: ui.c.accent,
-          }}
-        />
-      </View>
     </View>
   );
 }

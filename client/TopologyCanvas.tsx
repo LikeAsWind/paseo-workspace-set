@@ -1,11 +1,11 @@
 import { createElement, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Modal, TextInput, useToast } from "@getpaseo/plugin/client/ui";
-import { Animated, Easing, Platform, ScrollView, Text, View, type LayoutChangeEvent } from "react-native";
+import { Platform, ScrollView, Text, View, type LayoutChangeEvent } from "react-native";
 import type { BlackboardPost, BlackboardPostType, FlowKind, RuntimeEventEnvelope } from "../shared/events";
 import type { WorkspaceMember, WorkspaceSet } from "../shared/schema";
 import { selectedSession } from "../shared/sessions";
 import { SharedContractsList } from "./SharedContractsList";
-import { flowVisual, MOTION_TOKENS, usePageVisible, useReducedMotion } from "./tokens";
+import { flowVisual, usePageVisible, useReducedMotion } from "./tokens";
 import {
   AnimatedNumber,
   Button,
@@ -14,7 +14,6 @@ import {
   EmptyIllustration,
   ErrorIconPop,
   Glyph,
-  IndeterminateBar,
   Notice,
   Pill,
   Press,
@@ -22,12 +21,14 @@ import {
   Switch,
   type Ui,
 } from "./ui";
-import { WebGLTopologyStage, type RealWebGLSignal } from "./webgl-manager";
+import { cadence, eventRoute, fitNodes, traceEvents, type EventRoute } from "./topology";
 
 export interface TopologyCanvasProps {
   ui: Ui;
   set: WorkspaceSet;
   events: RuntimeEventEnvelope[];
+  liveEvents: RuntimeEventEnvelope[];
+  sync: "loading" | "ok" | "error";
   blackboardPosts?: BlackboardPost[];
   blackboardTotal: number | null;
   onPostBlackboard?: (input: { type: BlackboardPostType; title?: string; body: string; mentions?: string[] }) => Promise<void>;
@@ -67,6 +68,8 @@ type Rect = { x: number; y: number; width: number; height: number };
 type Point = { x: number; y: number };
 
 type CanvasWheelEvent = {
+  clientX: number;
+  clientY: number;
   ctrlKey: boolean;
   metaKey: boolean;
   deltaY: number;
@@ -74,6 +77,7 @@ type CanvasWheelEvent = {
   stopPropagation(): void;
 };
 type CanvasWheelTarget = {
+  getBoundingClientRect(): { left: number; top: number };
   addEventListener(type: "wheel", listener: (event: CanvasWheelEvent) => void, options: { passive: boolean }): void;
   removeEventListener(type: "wheel", listener: (event: CanvasWheelEvent) => void): void;
 };
@@ -137,59 +141,11 @@ function offsetRect(r: Rect | undefined, off: Point | undefined): Rect | undefin
   return { ...r, x: r.x + off.x, y: r.y + off.y };
 }
 
-function NodePulseBeacon({ color, active, reducedMotion, size = 7 }: { color: string; active: boolean; reducedMotion: boolean; size?: number }) {
-  const scale = useRef(new Animated.Value(1)).current;
-  const opacity = useRef(new Animated.Value(0.75)).current;
-
-  useEffect(() => {
-    if (!active || reducedMotion) {
-      scale.setValue(1);
-      opacity.setValue(0);
-      return;
-    }
-    const loop = Animated.loop(
-      Animated.parallel([
-        Animated.timing(scale, { toValue: 2.2, duration: 1400, easing: Easing.out(Easing.ease), useNativeDriver: false }),
-        Animated.timing(opacity, { toValue: 0, duration: 1400, easing: Easing.out(Easing.ease), useNativeDriver: false }),
-      ]),
-    );
-    loop.start();
-    return () => loop.stop();
-  }, [active, reducedMotion, scale, opacity]);
-
-  return (
-    <View style={{ width: size * 2, height: size * 2, alignItems: "center", justifyContent: "center" }}>
-      {active && !reducedMotion ? (
-        <Animated.View
-          style={{
-            position: "absolute",
-            width: size,
-            height: size,
-            borderRadius: 999,
-            backgroundColor: color,
-            opacity,
-            transform: [{ scale }],
-          }}
-        />
-      ) : null}
-      <View style={{ width: size, height: size, borderRadius: 999, backgroundColor: color }} />
-    </View>
-  );
-}
-
 /** Compact real-event cadence sparkline rendered with SVG (no synthetic data). */
 function EventCadenceSparkline({ events, color, width = 88, height = 22 }: { events: RuntimeEventEnvelope[]; color: string; width?: number; height?: number }) {
   if (Platform.OS !== "web" || events.length < 2) return null;
   const buckets = 12;
-  const counts = new Array<number>(buckets).fill(0);
-  const slice = events.slice(-48);
-  const minSeq = slice[0]!.sequence;
-  const maxSeq = slice[slice.length - 1]!.sequence;
-  const span = Math.max(1, maxSeq - minSeq);
-  for (const evt of slice) {
-    const idx = Math.min(buckets - 1, Math.floor(((evt.sequence - minSeq) / span) * (buckets - 1)));
-    counts[idx] = (counts[idx] ?? 0) + 1;
-  }
+  const counts = cadence(events, buckets);
   const peak = Math.max(1, ...counts);
   const pts = counts
     .map((val, i) => {
@@ -213,45 +169,10 @@ function EventCadenceSparkline({ events, color, width = 88, height = 22 }: { eve
   );
 }
 
-interface EventParticle {
-  memberId: string;
-  segment: "L" | "R" | "B";
-  anchorKey?: "blackboard" | "contracts" | "attentions" | "taskboard";
-  t: number;
-  speed: number;
-  size: number;
-  reverse: boolean;
-  color: string;
-  trail: number;
-}
-
-interface ArrivalRipple {
-  x: number;
-  y: number;
-  color: string;
-  progress: number;
-}
-
+/** Each pulse uses the same measured ports and cubic curve as its underlying edge. */
 function EventFlowCanvas({
-  ui,
-  stageSize,
-  hubRect,
-  ruleRects,
-  workerRects,
-  anchorRects,
-  members,
-  projectColors,
-  selectedNodeId,
-  hoveredId,
-  eventQueue,
-  activeFlows,
-  eventCountsByMember,
-  pathTraceMode,
-  matchedMemberIds,
-  entranceProgress,
-  quality,
-  reducedMotion,
-  pageVisible,
+  ui, stageSize, hubRect, ruleRects, workerRects, anchorRects, members, projectColors,
+  focusId, matchedMemberIds, routes, pulses, quality, pageVisible,
 }: {
   ui: Ui;
   stageSize: { width: number; height: number };
@@ -261,366 +182,105 @@ function EventFlowCanvas({
   anchorRects: Record<string, Rect>;
   members: WorkspaceMember[];
   projectColors: ReadonlyMap<string, string>;
-  selectedNodeId: string | null;
-  hoveredId: string | null;
-  eventQueue: Array<{ memberId: string; kind: FlowKind; reverse: boolean; anchorKey?: "blackboard" | "contracts" | "attentions" | "taskboard" }>;
-  activeFlows: Record<string, FlowKind>;
-  eventCountsByMember: Record<string, number>;
-  pathTraceMode: boolean;
+  focusId: string | null;
   matchedMemberIds: Set<string> | null;
-  entranceProgress: number;
+  routes: EventRoute[];
+  pulses: EventRoute[];
   quality: VisualQuality;
-  reducedMotion: boolean;
   pageVisible: boolean;
 }) {
-  const canvasRef = useRef<HtmlCanvasLike | null>(null);
-  const particlesRef = useRef<EventParticle[]>([]);
-  const ripplesRef = useRef<ArrivalRipple[]>([]);
-  const latestRef = useRef({
-    ui,
-    stageSize,
-    hubRect,
-    ruleRects,
-    workerRects,
-    anchorRects,
-    members,
-    projectColors,
-    focusId: hoveredId || (selectedNodeId && selectedNodeId !== "hub" ? selectedNodeId : null),
-    activeFlows,
-    eventCountsByMember,
-    pathTraceMode,
-    matchedMemberIds,
-    entranceProgress,
-    quality,
-    reducedMotion,
-  });
-
-  latestRef.current = {
-    ui,
-    stageSize,
-    hubRect,
-    ruleRects,
-    workerRects,
-    anchorRects,
-    members,
-    projectColors,
-    focusId: hoveredId || (selectedNodeId && selectedNodeId !== "hub" ? selectedNodeId : null),
-    activeFlows,
-    eventCountsByMember,
-    pathTraceMode,
-    matchedMemberIds,
-    entranceProgress,
-    quality,
-    reducedMotion,
-  };
-
-  // Spawn particles strictly from real RuntimeEventEnvelope arrivals.
+  const canvas = useRef<HtmlCanvasLike | null>(null);
+  const started = useRef(0);
   useEffect(() => {
-    if (reducedMotion || quality === "minimal" || eventQueue.length === 0 || Platform.OS !== "web") return;
-    const curUi = latestRef.current.ui;
-    for (const item of eventQueue) {
-      const visual = flowVisual(curUi, item.kind);
-      const speed = MOTION_TOKENS.particle.speedByKind[item.kind];
-      particlesRef.current.push({
-        memberId: item.memberId,
-        segment: item.anchorKey ? "B" : item.reverse ? "R" : "L",
-        anchorKey: item.anchorKey,
-        t: item.reverse ? 1 : 0,
-        speed,
-        size: 3.2,
-        reverse: item.reverse,
-        color: visual.color,
-        trail: 0.14,
-      });
-    }
-    if (particlesRef.current.length > MOTION_TOKENS.particle.maxActive) {
-      particlesRef.current = particlesRef.current.slice(-MOTION_TOKENS.particle.maxActive);
-    }
-  }, [eventQueue, quality, reducedMotion]);
+    started.current = Date.now();
+  }, [pulses]);
 
   useEffect(() => {
-    if (Platform.OS !== "web" || !pageVisible) return;
-    const g = globalThis as unknown as {
-      requestAnimationFrame?: (cb: (ts: number) => void) => number;
-      cancelAnimationFrame?: (id: number) => void;
-      devicePixelRatio?: number;
-    };
-    if (!g.requestAnimationFrame || !g.cancelAnimationFrame) return;
-
-    let rafId = 0;
-    let tick = 0;
-
-    const drawStaticOrAnimated = () => {
-      tick += 1;
-      const canvas = canvasRef.current;
-      const {
-        ui: curUi,
-        stageSize: size,
-        hubRect: hub,
-        ruleRects: rRects,
-        workerRects: wRects,
-        anchorRects: aRects,
-        members: curMembers,
-        projectColors: colors,
-        focusId,
-        activeFlows: flows,
-        eventCountsByMember: countsMap,
-        pathTraceMode: traceOnly,
-        matchedMemberIds: searchMatches,
-        entranceProgress: entProg,
-        quality: curQuality,
-        reducedMotion: reduced,
-      } = latestRef.current;
-
-      const animate = !reduced && curQuality !== "minimal";
-
-      if (canvas && hub && size.width > 0 && size.height > 0) {
-        const dpr = Math.min(g.devicePixelRatio || 1, 2);
-        const targetW = Math.round(size.width * dpr);
-        const targetH = Math.round(size.height * dpr);
-        if (canvas.width !== targetW || canvas.height !== targetH) {
-          canvas.width = targetW;
-          canvas.height = targetH;
-        }
-        const ctx = canvas.getContext("2d");
-        if (ctx) {
+    const el = canvas.current;
+    const ctx = el?.getContext("2d");
+    const { width, height } = stageSize;
+    if (!el || !ctx || !hubRect || !pageVisible || !width || !height) return;
+    const dpr = Math.min((globalThis as { devicePixelRatio?: number }).devicePixelRatio ?? 1, 2);
+    if (el.width !== Math.round(width * dpr)) el.width = Math.round(width * dpr);
+    if (el.height !== Math.round(height * dpr)) el.height = Math.round(height * dpr);
+    let frame = 0;
+    const draw = () => {
+      const progress = (Date.now() - started.current) / 780;
+      const animate = quality !== "minimal" && pulses.length > 0 && progress < 1;
+      ctx.save();
+      ctx.scale(dpr, dpr);
+      ctx.clearRect(0, 0, width, height);
+      for (const member of members) {
+        const id = member.workspaceId;
+        const rule = ruleRects[id], worker = workerRects[id];
+        if (!worker) continue;
+        const selected = focusId === id;
+        const dim = (focusId && !selected) || (matchedMemberIds && !matchedMemberIds.has(id));
+        const projectColor = projectColors.get(id) ?? ui.c.accent;
+        const color = !member.wireEnabled ? ui.c.foregroundMuted : member.manuallyStopped ? ui.c.statusWarning
+          : member.status === "blocked" ? ui.c.statusDanger : projectColor;
+        const signals = animate && !dim ? pulses.filter(item => item.memberId === id) : [];
+        const curve = (from: Rect, to: Rect, anchor?: EventRoute["anchorKey"], second = false) => {
+          const start = { x: from.x + from.width, y: from.y + from.height / 2 };
+          const end = { x: to.x, y: to.y + to.height / 2 };
+          const [a, b] = bezierControls(start, end);
+          const active = signals.filter(item => item.anchorKey === anchor);
           ctx.save();
-          ctx.scale(dpr, dpr);
-          ctx.clearRect(0, 0, size.width, size.height);
-
-          const c = curUi.c;
-          const hubOut: Point = { x: hub.x + hub.width, y: hub.y + hub.height / 2 };
-
-          for (const m of curMembers) {
-            const rRect = rRects[m.workspaceId];
-            const wRect = wRects[m.workspaceId];
-            if (!wRect) continue;
-
-            const rIn: Point = rRect ? { x: rRect.x, y: rRect.y + rRect.height / 2 } : hubOut;
-            const rOut: Point = rRect ? { x: rRect.x + rRect.width, y: rIn.y } : hubOut;
-            const wIn: Point = { x: wRect.x, y: wRect.y + wRect.height / 2 };
-
-            const evtCount = countsMap[m.workspaceId] ?? 0;
-            const focused = focusId === m.workspaceId;
-            if (traceOnly && evtCount === 0 && !focused) continue;
-            const searchDimmed = searchMatches !== null && !searchMatches.has(m.workspaceId);
-            const dimmed = (focusId !== null && !focused) || searchDimmed;
-            const paused = m.wireEnabled && m.manuallyStopped;
-            const working = m.wireEnabled && !paused && m.status === "working";
-            const flowKind = flows[m.workspaceId];
-            const visual = flowKind ? flowVisual(curUi, flowKind) : null;
-            const wireColor = !m.wireEnabled
-              ? c.border
-              : paused
-                ? c.statusWarning
-                : flowKind === "error" || m.status === "blocked"
-                  ? c.statusDanger
-                  : colors.get(m.workspaceId) ?? c.accent;
-
-            const trafficBoost = Math.min(1.4, evtCount * 0.12);
-            const baseWidth = (focused ? 2.4 : working ? 2.0 : 1.4) + (evtCount > 0 ? trafficBoost * 0.5 : 0);
-            const alpha = dimmed ? 0.14 : !m.wireEnabled ? 0.28 : focused || (traceOnly && evtCount > 0) ? 0.96 : 0.72;
-
-            const drawCurve = (p0: Point, p3: Point) => {
-              const [cp1, cp2] = bezierControls(p0, p3);
-              const segEnd = entProg < 1 ? evalCubic(p0, cp1, cp2, p3, Math.max(0.05, entProg)) : p3;
-              ctx.save();
-              ctx.beginPath();
-              ctx.moveTo(p0.x, p0.y);
-              if (entProg < 1) {
-                const mid = evalCubic(p0, cp1, cp2, p3, Math.max(0.02, entProg * 0.5));
-                ctx.bezierCurveTo(mid.x, mid.y, segEnd.x, segEnd.y, segEnd.x, segEnd.y);
-              } else {
-                ctx.bezierCurveTo(cp1.x, cp1.y, cp2.x, cp2.y, p3.x, p3.y);
+          ctx.globalAlpha = dim ? 0.12 : !member.wireEnabled ? 0.28 : selected || active.length ? 0.95 : 0.5;
+          ctx.lineWidth = selected || active.length ? 2 : 1.3;
+          ctx.strokeStyle = color;
+          ctx.lineCap = "round";
+          if (anchor || !member.wireEnabled || member.manuallyStopped) ctx.setLineDash([4, 5]);
+          ctx.beginPath();
+          ctx.moveTo(start.x, start.y);
+          ctx.bezierCurveTo(a.x, a.y, b.x, b.y, end.x, end.y);
+          ctx.stroke();
+          const dot = (p: Point, radius: number, fill: string) => {
+            ctx.beginPath();
+            ctx.arc(p.x, p.y, radius, 0, Math.PI * 2);
+            ctx.fillStyle = fill;
+            ctx.fill();
+          };
+          dot(start, 2.4, color);
+          dot(end, 2.4, color);
+          for (const signal of active) {
+            const t = signal.reverse ? 1 - progress : progress;
+            const local = !anchor && rule ? t * 2 - (second ? 1 : 0) : t;
+            if (local < 0 || local > 1) continue;
+            const ink = signal.kind === "error" ? ui.c.statusDanger : color;
+            if (quality === "high") {
+              for (let i = 4; i > 0; i--) {
+                const tail = local + (signal.reverse ? 1 : -1) * i * 0.055;
+                if (tail < 0 || tail > 1) continue;
+                ctx.globalAlpha = 0.8 - i * 0.15;
+                dot(evalCubic(start, a, b, end, tail), 3.5 - i * 0.5, ink);
               }
-              ctx.strokeStyle = wireColor;
-              ctx.lineWidth = baseWidth;
-              ctx.globalAlpha = alpha;
-              ctx.lineCap = "round";
-              if (curQuality === "high" && !dimmed && (focused || working || evtCount > 0)) {
-                ctx.shadowColor = wireColor;
-                ctx.shadowBlur = focused ? 10 : 6;
-              }
-              if (!m.wireEnabled) {
-                ctx.setLineDash([3, 6]);
-              } else if (paused) {
-                ctx.setLineDash([6, 5]);
-              } else {
-                ctx.setLineDash(visual ? visual.dash : [10, 6]);
-                if (animate && (working || particlesRef.current.some((p) => p.memberId === m.workspaceId))) {
-                  const dir = m.flowDirection === "inbound" ? 1 : -1;
-                  ctx.lineDashOffset = dir * tick * 0.65;
-                }
-              }
-              ctx.stroke();
-              ctx.restore();
-            };
-
-            if (rRect) {
-              drawCurve(hubOut, rIn);
-              drawCurve(rOut, wIn);
-            } else {
-              drawCurve(hubOut, wIn);
+              ctx.shadowColor = ink;
+              ctx.shadowBlur = 7;
             }
-
-            const wOut: Point = { x: wRect.x + wRect.width, y: wRect.y + wRect.height / 2 };
-            const taskRect = aRects["taskboard"];
-            const bbRect = aRects["blackboard"];
-            const contractRect = aRects["contracts"];
-            const attRect = aRects["attentions"];
-            const rightTargets: Point[] = [];
-            if (bbRect && m.wireEnabled) {
-              const bIn: Point = { x: bbRect.x, y: bbRect.y + bbRect.height / 2 };
-              drawCurve(wOut, bIn);
-              rightTargets.push(wOut, bIn);
-            }
-            if (taskRect && m.wireEnabled) {
-              const tIn: Point = { x: taskRect.x, y: taskRect.y + taskRect.height / 2 };
-              drawCurve(wOut, tIn);
-              rightTargets.push(wOut, tIn);
-            }
-            if (contractRect && m.wireEnabled) {
-              const cIn: Point = { x: contractRect.x, y: contractRect.y + contractRect.height / 2 };
-              drawCurve(wOut, cIn);
-              rightTargets.push(cIn);
-            }
-            if (attRect && m.status === "blocked") {
-              const aIn: Point = { x: attRect.x, y: attRect.y + attRect.height / 2 };
-              drawCurve(wOut, aIn);
-              rightTargets.push(aIn);
-            }
-
-            for (const pt of [...(rRect ? [rIn, rOut, wIn] : [wIn]), ...rightTargets]) {
-              ctx.save();
-              ctx.beginPath();
-              ctx.arc(pt.x, pt.y, focused ? 4.0 : 2.8, 0, Math.PI * 2);
-              ctx.fillStyle = wireColor;
-              ctx.globalAlpha = alpha;
-              ctx.fill();
-              ctx.restore();
-            }
+            ctx.globalAlpha = 1;
+            dot(evalCubic(start, a, b, end, local), 3.6, ink);
           }
-
-          if (animate) {
-            const nextParticles: EventParticle[] = [];
-            for (const p of particlesRef.current) {
-              const rRect = rRects[p.memberId];
-              const wRect = wRects[p.memberId];
-              if (!wRect) continue;
-
-              const rIn: Point = rRect ? { x: rRect.x, y: rRect.y + rRect.height / 2 } : hubOut;
-              const rOut: Point = rRect ? { x: rRect.x + rRect.width, y: rIn.y } : hubOut;
-              const wIn: Point = { x: wRect.x, y: wRect.y + wRect.height / 2 };
-              const wOut: Point = { x: wRect.x + wRect.width, y: wRect.y + wRect.height / 2 };
-              const anchorRect = p.anchorKey ? aRects[p.anchorKey] : undefined;
-              const aIn: Point = anchorRect ? { x: anchorRect.x, y: anchorRect.y + anchorRect.height / 2 } : wOut;
-
-              p.t += p.reverse ? -p.speed : p.speed;
-              if (!p.reverse && p.t >= 1) {
-                if (p.segment === "L" && rRect) {
-                  p.segment = "R";
-                  p.t = 0;
-                  if (curQuality === "high") ripplesRef.current.push({ x: rIn.x, y: rIn.y, color: p.color, progress: 0 });
-                } else if (p.segment === "B") {
-                  if (curQuality === "high") ripplesRef.current.push({ x: aIn.x, y: aIn.y, color: p.color, progress: 0 });
-                  continue;
-                } else {
-                  if (curQuality === "high") ripplesRef.current.push({ x: wIn.x, y: wIn.y, color: p.color, progress: 0 });
-                  continue;
-                }
-              } else if (p.reverse && p.t <= 0) {
-                if (p.segment === "R" && rRect) {
-                  p.segment = "L";
-                  p.t = 1;
-                  if (curQuality === "high") ripplesRef.current.push({ x: rOut.x, y: rOut.y, color: p.color, progress: 0 });
-                } else if (p.segment === "B") {
-                  if (curQuality === "high") ripplesRef.current.push({ x: wOut.x, y: wOut.y, color: p.color, progress: 0 });
-                  continue;
-                } else {
-                  if (curQuality === "high") ripplesRef.current.push({ x: hubOut.x, y: hubOut.y, color: p.color, progress: 0 });
-                  continue;
-                }
-              }
-
-              const p0 = p.segment === "B" ? wOut : rRect && p.segment === "R" ? rOut : hubOut;
-              const p3 = p.segment === "B" ? aIn : rRect && p.segment === "L" ? rIn : wIn;
-              const [cp1, cp2] = bezierControls(p0, p3);
-              const dimmed = focusId !== null && focusId !== p.memberId;
-
-              for (let s = 3; s >= 0; s--) {
-                const offsetT = p.t + (p.reverse ? 1 : -1) * (s * (p.trail / 3));
-                if (offsetT < 0 || offsetT > 1) continue;
-                const pt = evalCubic(p0, cp1, cp2, p3, offsetT);
-                const ratio = 1 - s / 4;
-                ctx.save();
-                ctx.beginPath();
-                ctx.arc(pt.x, pt.y, Math.max(1, p.size * ratio), 0, Math.PI * 2);
-                ctx.fillStyle = s === 0 ? c.foreground : p.color;
-                ctx.globalAlpha = (dimmed ? 0.2 : 1) * (s === 0 ? 0.95 : ratio * 0.5);
-                if (s === 0 && curQuality === "high") {
-                  ctx.shadowColor = p.color;
-                  ctx.shadowBlur = 8;
-                }
-                ctx.fill();
-                ctx.restore();
-              }
-              nextParticles.push(p);
-            }
-            particlesRef.current = nextParticles;
-
-            // Draw arrival shockwave ripples on target ports.
-            const nextRipples: ArrivalRipple[] = [];
-            for (const rp of ripplesRef.current) {
-              rp.progress += 0.045;
-              if (rp.progress >= 1) continue;
-              ctx.save();
-              ctx.beginPath();
-              ctx.arc(rp.x, rp.y, 4 + rp.progress * 14, 0, Math.PI * 2);
-              ctx.strokeStyle = rp.color;
-              ctx.lineWidth = 1.6;
-              ctx.globalAlpha = (1 - rp.progress) * 0.7;
-              ctx.stroke();
-              ctx.restore();
-              nextRipples.push(rp);
-            }
-            ripplesRef.current = nextRipples;
-          }
-
           ctx.restore();
+        };
+        curve(hubRect, rule ?? worker);
+        if (rule) curve(rule, worker, undefined, true);
+        const anchors = new Set(routes.filter(route => route.memberId === id).map(route => route.anchorKey));
+        for (const anchor of anchors) {
+          if (anchor && anchorRects[anchor]) curve(worker, anchorRects[anchor], anchor);
         }
       }
-
-      if (animate) {
-        rafId = g.requestAnimationFrame!(drawStaticOrAnimated);
-      }
+      ctx.restore();
+      if (animate) frame = globalThis.requestAnimationFrame(draw);
     };
-
-    rafId = g.requestAnimationFrame!(drawStaticOrAnimated);
-    return () => {
-      g.cancelAnimationFrame?.(rafId);
-    };
-  }, [pageVisible, reducedMotion, quality, members, projectColors, selectedNodeId, hoveredId, hubRect, ruleRects, workerRects, anchorRects, stageSize, pathTraceMode, entranceProgress, activeFlows, eventCountsByMember, matchedMemberIds]);
-
-  if (Platform.OS !== "web" || stageSize.width <= 0 || stageSize.height <= 0) return null;
+    draw();
+    return () => globalThis.cancelAnimationFrame?.(frame);
+  }, [ui, stageSize, hubRect, ruleRects, workerRects, anchorRects, members, projectColors,
+    focusId, matchedMemberIds, routes, pulses, quality, pageVisible]);
 
   return (
-    <View
-      pointerEvents="none"
-      style={{
-        position: "absolute",
-        top: 0,
-        left: 0,
-        width: stageSize.width,
-        height: stageSize.height,
-        zIndex: 0,
-      }}
-    >
-      {createElement("canvas", {
-        ref: (el: HtmlCanvasLike | null) => {
-          canvasRef.current = el;
-        },
-        style: { width: stageSize.width, height: stageSize.height, display: "block", pointerEvents: "none" },
-      })}
+    <View pointerEvents="none" style={{ position: "absolute", top: 0, left: 0, ...stageSize }}>
+      {createElement("canvas", { ref: canvas, style: { ...stageSize, display: "block", pointerEvents: "none" } })}
     </View>
   );
 }
@@ -645,13 +305,11 @@ function TopologyMinimap({
   anchorRects: Record<string, Rect>;
   pan: Point;
   zoom: number;
-  onRecenter: () => void;
+  onRecenter: (pan: Point) => void;
 }) {
   if (Platform.OS !== "web" || stageSize.width <= 0 || stageSize.height <= 0) return null;
   const mapW = 128;
   const mapH = Math.max(64, Math.min(96, Math.round((stageSize.height / Math.max(1, stageSize.width)) * mapW)));
-  const sx = mapW / Math.max(1, stageSize.width);
-  const sy = mapH / Math.max(1, stageSize.height);
   const allRects = [
     ...(hubRect ? [{ rect: hubRect, color: ui.c.accent }] : []),
     ...Object.values(ruleRects).map((rect) => ({ rect, color: ui.c.statusSuccess })),
@@ -659,12 +317,24 @@ function TopologyMinimap({
     ...Object.values(anchorRects).map((rect) => ({ rect, color: ui.c.foregroundMuted })),
   ];
 
+  const left = Math.min(0, ...allRects.map(r => r.rect.x));
+  const top = Math.min(0, ...allRects.map(r => r.rect.y));
+  const sx = mapW / (Math.max(stageSize.width, ...allRects.map(r => r.rect.x + r.rect.width)) - left);
+  const sy = mapH / (Math.max(stageSize.height, ...allRects.map(r => r.rect.y + r.rect.height)) - top);
   return (
     <Press
       ui={ui}
       role="button"
-      label="拓扑缩略图，点击恢复默认视角"
-      onPress={onRecenter}
+      label="拓扑缩略图，点击定位"
+      onPress={({ nativeEvent }) => {
+        const { offsetX, offsetY } = nativeEvent as { offsetX?: number; offsetY?: number };
+        const x = offsetX ?? nativeEvent.locationX;
+        const y = offsetY ?? nativeEvent.locationY;
+        onRecenter({
+          x: stageSize.width / 2 - (left + (Number.isFinite(x) ? x : mapW / 2) / sx) * zoom,
+          y: stageSize.height / 2 - (top + (Number.isFinite(y) ? y : mapH / 2) / sy) * zoom,
+        });
+      }}
       style={{
         width: mapW,
         height: mapH,
@@ -678,10 +348,11 @@ function TopologyMinimap({
       {allRects.map((item, idx) => (
         <View
           key={idx}
+          pointerEvents="none"
           style={{
             position: "absolute",
-            left: Math.max(2, item.rect.x * sx),
-            top: Math.max(2, item.rect.y * sy),
+            left: Math.max(2, (item.rect.x - left) * sx),
+            top: Math.max(2, (item.rect.y - top) * sy),
             width: Math.max(6, item.rect.width * sx),
             height: Math.max(4, item.rect.height * sy),
             borderRadius: 2,
@@ -691,12 +362,13 @@ function TopologyMinimap({
         />
       ))}
       <View
+        pointerEvents="none"
         style={{
           position: "absolute",
-          left: Math.max(0, (-pan.x / zoom) * sx),
-          top: Math.max(0, (-pan.y / zoom) * sy),
-          width: Math.min(mapW, (mapW / zoom)),
-          height: Math.min(mapH, (mapH / zoom)),
+          left: (-pan.x / zoom - left) * sx,
+          top: (-pan.y / zoom - top) * sy,
+          width: stageSize.width / zoom * sx,
+          height: stageSize.height / zoom * sy,
           borderWidth: 1,
           borderColor: ui.c.accent,
           borderRadius: 3,
@@ -710,6 +382,8 @@ export function TopologyCanvas({
   ui,
   set,
   events,
+  liveEvents,
+  sync,
   blackboardPosts = [],
   blackboardTotal,
   onPostBlackboard,
@@ -735,9 +409,8 @@ export function TopologyCanvas({
   const projects = session?.projects ?? {};
   const tickets = set.runtimeTickets ?? [];
   const coordinatorTickets = tickets.filter(ticket => ticket.coordinator);
-  const workerCount = new Set(tickets.flatMap(ticket => ticket.agentId ? [ticket.agentId] : [])).size;
+  const workerCount = new Set(tickets.flatMap(ticket => ticket.agentId && ticket.status === "working" ? [ticket.agentId] : [])).size;
   const wired = set.members.filter((m) => m.wireEnabled).length;
-  const working = set.members.filter((m) => m.status === "working").length;
   const collectionMembers = set.collectionMembers ?? set.members;
   const projectColors = useMemo(() => new Map(collectionMembers.map((member, index) => [
     member.workspaceId, PROJECT_WIRE_COLORS[index % PROJECT_WIRE_COLORS.length]!,
@@ -772,11 +445,10 @@ export function TopologyCanvas({
   const [nodeSearch, setNodeSearch] = useState("");
   const [pathTraceMode, setPathTraceMode] = useState(false);
   const [quality, setQuality] = useState<VisualQuality>("high");
-  const [shakingNodes, setShakingNodes] = useState<Record<string, boolean>>({});
-
-  const [entranceProgress, setEntranceProgress] = useState(reducedMotion ? 1 : 0);
-  const [draggingGhost, setDraggingGhost] = useState<{ key: string; label: string; x: number; y: number } | null>(null);
-  const [hubTilt, setHubTilt] = useState<{ rx: number; ry: number }>({ rx: 0, ry: 0 });
+  const [toolsOpen, setToolsOpen] = useState(false);
+  const [pulses, setPulses] = useState<EventRoute[]>([]);
+  const [viewportWidth, setViewportWidth] = useState(0);
+  const stacked = ui.compact || (viewportWidth > 0 && viewportWidth < (collection ? 940 : 700));
 
   const [replayPlaying, setReplayPlaying] = useState(false);
   const [replayIndex, setReplayIndex] = useState(0);
@@ -788,11 +460,6 @@ export function TopologyCanvas({
   const [ruleLocals, setRuleLocals] = useState<Record<string, Rect>>({});
   const [workerLocals, setWorkerLocals] = useState<Record<string, Rect>>({});
   const [anchorLocals, setAnchorLocals] = useState<Record<string, Rect>>({});
-
-  const lastSeqRef = useRef<number>(0);
-  const lastErrorSeqRef = useRef<number>(0);
-  const [eventQueue, setEventQueue] = useState<Array<{ memberId: string; kind: FlowKind; reverse: boolean; anchorKey?: "blackboard" | "contracts" | "attentions" | "taskboard" }>>([]);
-  const [webglSignals, setWebglSignals] = useState<RealWebGLSignal[]>([]);
 
   // Web pointer drag and pan.
   const dragMovedRef = useRef(false);
@@ -809,128 +476,49 @@ export function TopologyCanvas({
     [events],
   );
 
-  // In replay mode, step forward on timer when playing.
-  useEffect(() => {
-    if (mode !== "replay" || !replayPlaying || orderedEvents.length === 0) return;
-    const timer = setInterval(() => {
-      setReplayIndex((prev) => {
-        if (prev + 1 >= orderedEvents.length) {
-          setReplayPlaying(false);
-          return prev;
-        }
-        return prev + 1;
-      });
-    }, replaySpeed === 2 ? 450 : 900);
-    return () => clearInterval(timer);
-  }, [mode, replayPlaying, replaySpeed, orderedEvents.length]);
+  const replayEvent = mode === "replay" ? orderedEvents[replayIndex] : undefined;
+  const history = useMemo(() => mode === "replay" ? orderedEvents.slice(0, replayIndex + 1) : orderedEvents,
+    [mode, orderedEvents, replayIndex]);
+  const memberIds = useMemo(() => new Set(set.members.map(m => m.workspaceId)), [set.members]);
+  const focus = selectedNodeId && selectedNodeId !== "hub" ? selectedNodeId : null;
+  const projectEvents = useMemo(() => focus
+    ? history.filter(evt => eventRoute(evt, memberIds)?.memberId === focus) : history, [focus, history, memberIds]);
+  const trace = pathTraceMode ? projectEvents.at(-1) : undefined;
+  const shownEvents = trace ? traceEvents(history, trace) : projectEvents;
+  const routes = (pathTraceMode ? shownEvents : mode === "replay" ? history.slice(-1) : history)
+    .map(evt => eventRoute(evt, memberIds)).filter(route => route !== null);
+  const eventCountsByMember = new Map<string, number>();
+  for (const route of routes) eventCountsByMember.set(route.memberId, (eventCountsByMember.get(route.memberId) ?? 0) + 1);
 
   useEffect(() => {
-    if (mode === "replay") {
-      setReplayIndex(0);
+    if (!pageVisible || mode !== "replay" || !replayPlaying) return;
+    if (replayIndex + 1 >= orderedEvents.length) {
       setReplayPlaying(false);
-    }
-  }, [mode, set.id, set.selectedSessionId]);
-
-  useEffect(() => {
-    if (reducedMotion || Platform.OS !== "web") {
-      setEntranceProgress(1);
       return;
     }
-    setEntranceProgress(0);
-    const delayTimer = setTimeout(() => {
-      const started = Date.now();
-      const dur = 420;
-      const g = globalThis as { requestAnimationFrame?: (cb: () => void) => number; cancelAnimationFrame?: (id: number) => void };
-      let raf = 0;
-      const tick = () => {
-        const p = Math.min(1, (Date.now() - started) / dur);
-        setEntranceProgress(p);
-        if (p < 1 && g.requestAnimationFrame) raf = g.requestAnimationFrame(tick);
-      };
-      if (g.requestAnimationFrame) raf = g.requestAnimationFrame(tick);
-      else setEntranceProgress(1);
-      return () => g.cancelAnimationFrame?.(raf);
-    }, 180);
-    return () => {
-      clearTimeout(delayTimer);
-    };
-  }, [set.id, reducedMotion, working]);
+    const timer = setTimeout(() => setReplayIndex(index => index + 1), 950 / replaySpeed);
+    return () => clearTimeout(timer);
+  }, [mode, pageVisible, replayPlaying, replaySpeed, orderedEvents.length, replayIndex]);
 
   useEffect(() => {
     setFeedPage({ index: 0 });
-  }, [mode, flowFilter, selectedNodeId]);
+  }, [mode, flowFilter, selectedNodeId, pathTraceMode]);
 
-  // Convert real incoming events (or replay step) into edge particle triggers and error-shake pulses.
+  const lastBatch = useRef(liveEvents);
+  const lastReplay = useRef<RuntimeEventEnvelope | undefined>(undefined);
   useEffect(() => {
-    if (mode === "replay") {
-      const evt = orderedEvents[replayIndex];
-      if (!evt) return;
-      const member = set.members.find(
-        (m) => m.workspaceId === evt.target || m.workspaceId === evt.source || m.workspaceId === evt.projectId,
-      );
-      if (member) {
-        const reverse = evt.source === member.workspaceId;
-        setEventQueue([{ memberId: member.workspaceId, kind: evt.flowKind, reverse }]);
-      }
-      return;
+    if (mode === "replay" && lastReplay.current === replayEvent) return;
+    if (mode === "live" && lastBatch.current === liveEvents && !lastReplay.current) return;
+    lastReplay.current = replayEvent;
+    lastBatch.current = liveEvents;
+    const fresh = replayEvent ? [replayEvent] : liveEvents;
+    const batch = new Map<string, EventRoute>();
+    for (const evt of fresh) {
+      const route = eventRoute(evt, memberIds);
+      if (route) batch.set(route.memberId + ":" + route.anchorKey, route);
     }
-
-    const fresh = orderedEvents.filter((e) => e.sequence > lastSeqRef.current);
-    if (fresh.length === 0) return;
-    lastSeqRef.current = fresh[fresh.length - 1]!.sequence;
-
-    const batch: Array<{ memberId: string; kind: FlowKind; reverse: boolean; anchorKey?: "blackboard" | "contracts" | "attentions" | "taskboard" }> = [];
-    const glSignals: RealWebGLSignal[] = [];
-    const newErrors: string[] = [];
-    for (const evt of fresh.slice(-8)) {
-      const anchorKey =
-        evt.eventType === "blackboard.posted" || evt.eventType === "blackboard.read"
-          ? "blackboard"
-          : evt.eventType === "contracts.synced"
-            ? "contracts"
-            : evt.eventType === "brief.submitted"
-              ? "attentions"
-              : evt.eventType.startsWith("ticket.")
-                ? "taskboard"
-                : undefined;
-      const targets = set.members.filter(
-        (m) => m.workspaceId === evt.target || m.workspaceId === evt.source || m.workspaceId === evt.projectId,
-      );
-      const matched = targets.length > 0 ? targets : anchorKey ? set.members.filter((m) => m.wireEnabled) : [];
-      const reverse = evt.eventType === "blackboard.read" || (evt.source !== "blackboard" && evt.source === matched[0]?.workspaceId && !anchorKey);
-      for (const m of matched) {
-        batch.push({ memberId: m.workspaceId, kind: evt.flowKind, reverse, anchorKey });
-        glSignals.push({
-          memberId: m.workspaceId,
-          color: flowVisual(ui, evt.flowKind).color,
-          reverse,
-          burst: evt.status === "error" || evt.eventType === "ticket.ended" || evt.eventType === "blackboard.posted",
-        });
-        if ((evt.status === "error" || evt.flowKind === "error") && evt.sequence > lastErrorSeqRef.current) {
-          newErrors.push(m.workspaceId);
-        }
-      }
-    }
-    if (batch.length > 0) {
-      setEventQueue(batch);
-      setWebglSignals(glSignals);
-    }
-    if (newErrors.length > 0 && !reducedMotion) {
-      lastErrorSeqRef.current = lastSeqRef.current;
-      setShakingNodes((prev) => {
-        const next = { ...prev };
-        for (const id of newErrors) next[id] = true;
-        return next;
-      });
-      setTimeout(() => {
-        setShakingNodes((prev) => {
-          const next = { ...prev };
-          for (const id of newErrors) delete next[id];
-          return next;
-        });
-      }, 240);
-    }
-  }, [mode, orderedEvents, replayIndex, set.members, reducedMotion]);
+    setPulses([...batch.values()]);
+  }, [liveEvents, mode, memberIds, replayEvent]);
 
   // Global window pointer listeners for smooth node dragging and canvas panning on Web.
   useEffect(() => {
@@ -946,11 +534,9 @@ export function TopologyCanvas({
       if (!active) return;
       const dx = e.clientX - active.startX;
       const dy = e.clientY - active.startY;
-      if (Math.hypot(dx, dy) > 4) dragMovedRef.current = true;
+      if (!dragMovedRef.current && Math.hypot(dx, dy) <= 4) return;
+      dragMovedRef.current = true;
       if (active.kind === "node") {
-        if (Math.hypot(dx, dy) > 4) {
-          setDraggingGhost({ key: active.key, label: active.key === "hub" ? "总协调器" : active.key.replace(/^(rule|worker):/, ""), x: e.clientX, y: e.clientY });
-        }
         setNodeOffsets((prev) => ({
           ...prev,
           [active.key]: {
@@ -965,7 +551,6 @@ export function TopologyCanvas({
 
     const onUp = () => {
       dragStateRef.current = null;
-      setDraggingGhost(null);
       setTimeout(() => {
         dragMovedRef.current = false;
       }, 40);
@@ -973,66 +558,25 @@ export function TopologyCanvas({
 
     win.addEventListener("pointermove", onMove);
     win.addEventListener("pointerup", onUp);
+    win.addEventListener("pointercancel", onUp);
     return () => {
       win.removeEventListener?.("pointermove", onMove);
       win.removeEventListener?.("pointerup", onUp);
+      win.removeEventListener?.("pointercancel", onUp);
     };
   }, [zoom]);
 
-  const activeFlows = useMemo(() => {
-    const map: Record<string, FlowKind> = {};
-    const windowEvents = mode === "replay" ? orderedEvents.slice(0, replayIndex + 1) : orderedEvents;
-    for (const evt of windowEvents.slice(-20)) {
-      const member = set.members.find(
-        (m) => m.workspaceId === evt.target || m.workspaceId === evt.source || m.workspaceId === evt.projectId,
-      );
-      if (member) map[member.workspaceId] = evt.flowKind;
-    }
-    return map;
-  }, [mode, orderedEvents, replayIndex, set.members]);
-
-  const eventCountsByMember = useMemo(() => {
-    const counts: Record<string, number> = {};
-    const windowEvents = mode === "replay" ? orderedEvents.slice(0, replayIndex + 1) : orderedEvents;
-    for (const evt of windowEvents) {
-      for (const m of set.members) {
-        if (m.workspaceId === evt.target || m.workspaceId === evt.source || m.workspaceId === evt.projectId) {
-          counts[m.workspaceId] = (counts[m.workspaceId] ?? 0) + 1;
-        }
-      }
-    }
-    return counts;
-  }, [mode, orderedEvents, replayIndex, set.members]);
-
-  const matchedMemberIds = useMemo(() => {
-    const q = nodeSearch.trim().toLowerCase();
-    if (!q) return null;
-    const setIds = new Set<string>();
-    for (const m of set.members) {
-      const hitMember = m.alias.toLowerCase().includes(q) || m.intentRule.toLowerCase().includes(q) || m.cwd.toLowerCase().includes(q);
-      const hitTicket = tickets.some(ticket => !ticket.coordinator && ticket.workspaceId === m.workspaceId && ticket.title.toLowerCase().includes(q));
-      if (hitMember || hitTicket) setIds.add(m.workspaceId);
-    }
-    return setIds;
-  }, [nodeSearch, set.members, tickets]);
-
-  const matchingEvents = useMemo(() => {
-    const base = mode === "replay" ? orderedEvents.slice(0, replayIndex + 1) : orderedEvents;
-    return base
-      .filter((evt) => {
-        if (flowFilter !== "all" && evt.flowKind !== flowFilter) return false;
-        if (selectedNodeId && selectedNodeId !== "hub") {
-          return (
-            evt.source === selectedNodeId ||
-            evt.target === selectedNodeId ||
-            evt.projectId === selectedNodeId
-          );
-        }
-        return true;
-      })
-      .reverse();
-  }, [mode, orderedEvents, replayIndex, flowFilter, selectedNodeId]);
-
+  const search = nodeSearch.trim().toLowerCase();
+  const matchedMemberIds = (!stacked && search) || pathTraceMode || (replayEvent && routes.length) ? new Set(set.members
+    .filter(m => {
+      if ((pathTraceMode || replayEvent) && !eventCountsByMember.has(m.workspaceId)) return false;
+      if (!search || stacked) return true;
+      return [m.alias, m.intentRule, m.cwd].some(value => value.toLowerCase().includes(search)) ||
+        tickets.some(ticket => ticket.workspaceId === m.workspaceId &&
+          (ticket.title.toLowerCase().includes(search) || ticket.ticketId.toLowerCase().startsWith(search.replace(/^#/, ""))));
+    })
+    .map(m => m.workspaceId)) : null;
+  const matchingEvents = shownEvents.filter(evt => flowFilter === "all" || evt.flowKind === flowFilter).reverse();
   const through = feedPage.through;
   const historicalEvents = through === undefined ? matchingEvents : matchingEvents.filter(event => event.sequence <= through);
   const canKeepHistoryPage = historicalEvents.length > EVENT_PAGE_SIZE;
@@ -1054,18 +598,20 @@ export function TopologyCanvas({
   const flowBreakdown = useMemo(() => {
     let control = 0;
     let data = 0;
-    let error = 0;
-    for (const evt of orderedEvents) {
+    let error = 0, other = 0;
+    for (const evt of shownEvents) {
       if (evt.flowKind === "error" || evt.status === "error") error += 1;
       else if (evt.flowKind === "data") data += 1;
-      else control += 1;
+      else if (evt.flowKind === "control") control += 1;
+      else other += 1;
     }
     return [
       { key: "control", value: control, color: c.accent },
       { key: "data", value: data, color: c.statusSuccess },
       { key: "error", value: error, color: c.statusDanger },
+      { key: "other", value: other, color: c.foregroundMuted },
     ];
-  }, [orderedEvents, c.accent, c.statusSuccess, c.statusDanger]);
+  }, [shownEvents, c]);
 
   const runningTickets = tickets.filter(ticket => ticket.status === "working").length;
   const completedTickets = tickets.filter(ticket => ticket.status === "completed" || ticket.status === "merged").length;
@@ -1116,7 +662,12 @@ export function TopologyCanvas({
 
   const pendingAttentionsCount = set.attentions.filter((a) => a.status === "pending").length;
 
-  const showCanvas = Platform.OS === "web" && !ui.compact;
+  const showCanvas = Platform.OS === "web" && !stacked;
+  const changeZoom = useCallback((delta: number, x = stageSize.width / 2, y = stageSize.height / 2) => {
+    const next = Math.max(0.35, Math.min(1.8, Number((zoom + delta).toFixed(2))));
+    setZoom(next);
+    setPan(prev => ({ x: x - (x - prev.x) * next / zoom, y: y - (y - prev.y) * next / zoom }));
+  }, [zoom, stageSize]);
   const canvasWheelRef = useRef<CanvasWheelTarget | null>(null);
   useEffect(() => {
     const canvas = canvasWheelRef.current;
@@ -1126,11 +677,12 @@ export function TopologyCanvas({
       event.preventDefault();
       event.stopPropagation();
       const delta = event.deltaY > 0 ? -0.06 : 0.06;
-      setZoom(value => Math.max(0.65, Math.min(1.5, Number((value + delta).toFixed(2)))));
+      const rect = canvas.getBoundingClientRect();
+      changeZoom(delta, event.clientX - rect.left, event.clientY - rect.top);
     };
     canvas.addEventListener("wheel", zoomWithWheel, { passive: false });
     return () => canvas.removeEventListener("wheel", zoomWithWheel);
-  }, [showCanvas]);
+  }, [showCanvas, changeZoom]);
   const hasTransforms = zoom !== 1 || pan.x !== 0 || pan.y !== 0 || Object.keys(nodeOffsets).length > 0;
 
   const toggleFullscreen = async () => {
@@ -1165,16 +717,19 @@ export function TopologyCanvas({
   };
 
   const fitCanvas = () => {
-    setPan({ x: 0, y: 0 });
-    setZoom(set.members.length > 4 ? 0.86 : 1);
+    const fit = fitNodes(stageSize, [...(hubRect ? [hubRect] : []), ...Object.values(ruleRects),
+      ...Object.values(workerRects), ...Object.values(anchorRects)]);
+    setPan(fit.pan);
+    setZoom(fit.zoom);
   };
 
   const startNodeDrag = (nodeKey: string) => (e: { nativeEvent?: { clientX?: number; clientY?: number }; stopPropagation?: () => void }) => {
-    if (!showCanvas || lockedNodes[nodeKey]) return;
+    if (!showCanvas) return;
+    e.stopPropagation?.();
+    if (lockedNodes[nodeKey]) return;
     const cx = e.nativeEvent?.clientX;
     const cy = e.nativeEvent?.clientY;
     if (typeof cx !== "number" || typeof cy !== "number") return;
-    e.stopPropagation?.();
     dragMovedRef.current = false;
     dragStateRef.current = {
       kind: "node",
@@ -1194,12 +749,128 @@ export function TopologyCanvas({
     setSelectedNodeId(selectedNodeId === nodeId ? null : nodeId);
   };
 
-  const dotGridStyle = Platform.OS === "web" && effectiveQuality !== "minimal"
+  const narrowTile = viewportWidth > 0 && (stacked ? viewportWidth < 500 : collection && viewportWidth < 1190);
+  const tileSize = stacked ? { flexGrow: 1, flexBasis: "46%" as const, minWidth: 130 } : undefined;
+  const collaboration = (
+    <View onLayout={onColLayout("anchors")} style={{ flex: stacked ? undefined : 1.08, flexDirection: stacked ? "row" : "column", flexWrap: stacked ? "wrap" : "nowrap", gap: 10, zIndex: 1 }}>
+        <Text style={[ui.bodyStrong, stacked && { width: "100%" }]}>团队协作</Text>
+        <Press
+          ui={ui}
+          role="button"
+          label="打开团队黑板"
+          onPress={() => openOutsideFullscreen(() => setBlackboardOpen(true))}
+          onLayout={(e) => {
+            const layout = e.nativeEvent.layout;
+            setAnchorLocals((prev) => ({ ...prev, blackboard: layout }));
+          }}
+          style={[ui.card, tileSize, { padding: 12, gap: 4, borderColor: blackboardPosts.length > 0 ? c.accent : c.border }]}
+        >
+          <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: 6 }}>
+            <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+              <Glyph name="MessageSquareText" size={14} color={c.accent} />
+              <Text style={ui.bodyStrong}>团队黑板</Text>
+            </View>
+            <Pill ui={ui} tone={blackboardTotal ? "success" : "muted"} label={blackboardTotal === null ? "待同步" : `${blackboardTotal} 帖`} />
+          </View>
+          <Text numberOfLines={1} style={ui.hint}>
+            {blackboardPosts.length > 0
+              ? `#${blackboardPosts[blackboardPosts.length - 1]!.seq} ${blackboardPosts[blackboardPosts.length - 1]!.author}：${blackboardPosts[blackboardPosts.length - 1]!.title || blackboardPosts[blackboardPosts.length - 1]!.body}`
+              : "同步项目进展和阻塞"}
+          </Text>
+        </Press>
+
+        <Press
+          ui={ui}
+          role="button"
+          label="查看共享契约"
+          onPress={() => openOutsideFullscreen(() => setContractsOpen(true))}
+          onLayout={(e) => {
+            const layout = e.nativeEvent.layout;
+            setAnchorLocals((prev) => ({ ...prev, contracts: layout }));
+          }}
+          style={[ui.card, tileSize, { padding: 12, gap: 4 }]}
+        >
+          <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: 6 }}>
+            <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+              <Glyph name="FileText" size={14} color={c.accent} />
+              <Text style={ui.bodyStrong}>共享契约</Text>
+            </View>
+            <Pill ui={ui} tone="neutral" label={`${set.contracts.length} 条`} />
+          </View>
+          <Text numberOfLines={1} style={ui.hint}>
+            {set.contracts.length > 0 ? `团队约定 · ${set.contracts[0]!.key}` : "跨会话共享接口约定"}
+          </Text>
+        </Press>
+
+        <Press
+          ui={ui}
+          role="button"
+          label="打开共享任务板"
+          onPress={() => openOutsideFullscreen(onOpenTaskboard)}
+          onLayout={(e) => {
+            const layout = e.nativeEvent.layout;
+            setAnchorLocals((prev) => ({ ...prev, taskboard: layout }));
+          }}
+          style={[ui.card, tileSize, { padding: 12, gap: 6 }]}
+        >
+          <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: 6 }}>
+            <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+              <Glyph name="LayoutList" size={14} color={c.statusSuccess} />
+              <Text style={ui.bodyStrong}>共享任务板</Text>
+            </View>
+            <Glyph name="ChevronRight" size={14} color={c.foregroundMuted} />
+          </View>
+          <Text style={ui.hint}>
+            {!tickets.length ? "查看工单与进度" : narrowTile
+              ? `${runningTickets} 执行中 · ${completedTickets}/${tickets.length} 完成`
+              : `${runningTickets} 执行中 · ${pendingTickets} 待处理 · ${completedTickets + otherEndedTickets} 已结束`}
+            {!narrowTile && otherEndedTickets > 0 ? `（${completedTickets} 已完成）` : ""}
+          </Text>
+          <ProgressBar ui={ui} progress={tickets.length > 0 ? completedTickets / tickets.length : 0} tone="success" />
+        </Press>
+
+        <Press
+          ui={ui}
+          role="button"
+          label="打开计划与权限审批"
+          onPress={() => openOutsideFullscreen(onOpenApprovals)}
+          onLayout={(e) => {
+            const layout = e.nativeEvent.layout;
+            setAnchorLocals((prev) => ({ ...prev, attentions: layout }));
+          }}
+          style={[
+            ui.card, tileSize,
+            {
+              padding: 12,
+              gap: 4,
+              borderColor: pendingAttentionsCount > 0 ? c.statusWarning : c.border,
+            },
+          ]}
+        >
+          <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: 6 }}>
+            <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+              <Glyph name="ShieldAlert" size={14} color={pendingAttentionsCount > 0 ? c.statusWarning : c.foregroundMuted} />
+              <Text style={ui.bodyStrong}>{narrowTile ? "审批" : "计划与权限审批"}</Text>
+            </View>
+            <Pill
+              ui={ui}
+              tone={pendingAttentionsCount > 0 ? "warning" : "muted"}
+              label={pendingAttentionsCount > 0 ? `${pendingAttentionsCount} 待处理` : "无待办"}
+            />
+          </View>
+          <Text style={ui.hint}>
+            {narrowTile ? "计划与工具权限" : pendingAttentionsCount > 0 ? "查看并处理审批" : "暂无待审批事项"}
+          </Text>
+        </Press>
+    </View>
+  );
+
+  const dotGridStyle = showCanvas
     ? ({ backgroundImage: `radial-gradient(${c.border} 1px, transparent 1px)`, backgroundSize: "18px 18px" } as unknown as Record<string, unknown>)
     : undefined;
 
   return (
-    <View style={{ gap: 14 }}>
+    <View style={{ gap: 14 }} onLayout={event => setViewportWidth(event.nativeEvent.layout.width)}>
       <View
         ref={(node) => { fullscreenRef.current = node as FullscreenNode | null; }}
         style={{
@@ -1210,75 +881,46 @@ export function TopologyCanvas({
         <View
           style={[
             ui.cardElevated,
-            dotGridStyle as never,
-            { padding: ui.compact ? 14 : 20, gap: 14, overflow: "hidden", position: "relative" },
+            { gap: 12, paddingBottom: 16, overflow: "hidden", position: "relative" },
           ]}
         >
-          {Platform.OS === "web" && effectiveQuality === "high" ? (
-            <View
-              pointerEvents="none"
-              {...({ className: "ws-topology-glow" } as object)}
-              style={{
-                position: "absolute",
-                inset: 0,
-                opacity: 0.12,
-                backgroundImage: `radial-gradient(ellipse 58% 85% at 12% 4%, ${c.accent}, transparent), radial-gradient(ellipse 52% 67% at 90% 88%, ${c.accent}, transparent)`,
-              } as never}
-            />
-          ) : null}
-
-          {/* Canvas Toolbar */}
-          <View style={{ flexDirection: "row", flexWrap: "wrap", justifyContent: "space-between", alignItems: "center", gap: 8, zIndex: 2 }}>
-            <View style={{ flexDirection: "row", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-              <Glyph name="Waypoints" size={16} color={c.accent} />
-              <Text style={ui.eyebrow}>{collection ? "三层全栈协同拓扑" : "协同调度拓扑"}</Text>
-              <Pill ui={ui} tone={mode === "live" ? "success" : "warning"} label={mode === "live" ? "实时事件驱动" : "历史回放"} />
-              <View style={{ flexDirection: "row", alignItems: "center", gap: 4, paddingHorizontal: 8, paddingVertical: 3, borderRadius: 999, borderWidth: 1, borderColor: c.border }}>
-                <AnimatedNumber value={wired} style={[ui.hint, { color: c.foreground, fontWeight: "600" }]} />
-                <Text style={ui.hint}>/{set.members.length} 项目启用路由</Text>
+          <View style={{ paddingHorizontal: stacked ? 12 : 18, paddingVertical: 12, backgroundColor: c.surface0,
+            flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 10, flexWrap: "wrap", borderBottomWidth: 1, borderBottomColor: c.border }}>
+            <View style={{ flexDirection: "row", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
+              <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+                <View style={{ width: 7, height: 7, borderRadius: 4, backgroundColor: mode === "replay" ? c.accent :
+                  sync === "loading" ? c.foregroundMuted : sync === "error" ? c.statusWarning : c.statusSuccess }} />
+                <Text style={ui.bodyStrong}>{mode === "replay" ? "事件回放" : sync === "loading" ? "正在同步" : sync === "error" ? "同步异常" : "已同步"}</Text>
               </View>
-              <View style={{ flexDirection: "row", alignItems: "center", gap: 4, paddingHorizontal: 8, paddingVertical: 3, borderRadius: 999, borderWidth: 1, borderColor: c.border }}>
-                <AnimatedNumber value={tickets.length} style={[ui.hint, { color: c.foreground, fontWeight: "600" }]} />
-                <Text style={ui.hint}>工单</Text>
-              </View>
-              <View style={{ flexDirection: "row", alignItems: "center", gap: 4, paddingHorizontal: 8, paddingVertical: 3, borderRadius: 999, borderWidth: 1, borderColor: c.border }}>
-                <AnimatedNumber value={workerCount} style={[ui.hint, { color: c.foreground, fontWeight: "600" }]} />
-                <Text style={ui.hint}>已启动 Worker</Text>
-              </View>
+              {[
+                { label: "项目接入", value: wired, suffix: `/${set.members.length}` },
+                { label: "工单", value: tickets.length },
+                { label: "运行中 Worker", value: workerCount },
+              ].map(stat => (
+                <View key={stat.label} style={{ flexDirection: "row", alignItems: "center", gap: 5 }}>
+                  <Text style={ui.hint}>{stat.label}</Text>
+                  <Text style={ui.bodyStrong}><AnimatedNumber value={stat.value} />{stat.suffix}</Text>
+                </View>
+              ))}
             </View>
-            <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
-              <Button
-                ui={ui}
-                size="sm"
-                title={pathTraceMode ? "退出追踪" : "路径追踪"}
-                icon="Route"
-                variant={pathTraceMode ? "primary" : "secondary"}
-                onPress={() => setPathTraceMode((v) => !v)}
-              />
-              <Button
-                ui={ui}
-                size="sm"
-                title={mode === "live" ? "切换回放" : "返回实时"}
-                icon={mode === "live" ? "History" : "Activity"}
-                variant="secondary"
-                onPress={() => onModeChange(mode === "live" ? "replay" : "live")}
-              />
+            <View style={{ flexDirection: "row", alignItems: "center", gap: 5, flexWrap: "wrap" }}>
               {showCanvas ? (
-                <>
-                  <Button
-                    ui={ui}
-                    size="sm"
-                    title={quality === "high" ? "高画质" : quality === "balanced" ? "均衡" : "极简"}
-                    variant="ghost"
-                    onPress={() => setQuality((q) => (q === "high" ? "balanced" : q === "balanced" ? "minimal" : "high"))}
-                  />
-                  <Button ui={ui} size="sm" title="-" variant="ghost" onPress={() => setZoom((z) => Math.max(0.65, Number((z - 0.1).toFixed(2))))} />
-                  <Text style={ui.hint}>{Math.round(zoom * 100)}%</Text>
-                  <Button ui={ui} size="sm" title="+" variant="ghost" onPress={() => setZoom((z) => Math.min(1.5, Number((z + 0.1).toFixed(2))))} />
-                  <Button ui={ui} size="sm" title="适应画布" variant="ghost" onPress={fitCanvas} />
-                  {hasTransforms ? <Button ui={ui} size="sm" title="重置布局" variant="ghost" onPress={resetLayout} /> : null}
-                  <Button ui={ui} size="sm" title={minimapOpen ? "收起缩略图" : "显示缩略图"} variant="ghost" onPress={() => setMinimapOpen(open => !open)} />
-                </>
+                <View style={[ui.inset, { flexDirection: "row", alignItems: "center", paddingHorizontal: 8, gap: 4, width: 190 }]}>
+                  <Glyph name="Search" size={14} color={c.foregroundMuted} />
+                  <TextInput accessibilityLabel="搜索拓扑节点" value={nodeSearch} onChangeText={setNodeSearch}
+                    placeholder="查找项目或工单" placeholderTextColor={c.foregroundMuted}
+                    style={[ui.input, { flex: 1, minHeight: 30, padding: 4, paddingHorizontal: 4, paddingVertical: 4, borderWidth: 0, fontSize: 12 }]} />
+                </View>
+              ) : null}
+              <Button ui={ui} size="sm" title={pathTraceMode ? "退出追踪" : "路径追踪"} icon="Route"
+                disabled={!pathTraceMode && !projectEvents.length} variant={pathTraceMode ? "primary" : "ghost"}
+                onPress={() => setPathTraceMode(on => !on)} />
+              <Button ui={ui} size="sm" title={mode === "live" ? "回放" : "返回实时"} icon={mode === "live" ? "History" : "Activity"}
+                disabled={mode === "live" && !orderedEvents.length} variant={mode === "live" ? "ghost" : "primary"}
+                onPress={() => { setReplayIndex(0); setReplayPlaying(false); setPathTraceMode(false); setSelectedNodeId(null);
+                  onModeChange(mode === "live" ? "replay" : "live"); }} />
+              {showCanvas ? (
+                <Button ui={ui} size="sm" title="视图" icon="SlidersHorizontal" variant={toolsOpen ? "secondary" : "ghost"} onPress={() => setToolsOpen(open => !open)} />
               ) : null}
               {fullscreenDoc?.fullscreenEnabled ? (
                 <Button ui={ui} size="sm" title={fullscreen ? "退出全屏" : "全屏"} icon={fullscreen ? "Minimize2" : "Maximize2"} onPress={toggleFullscreen} />
@@ -1286,47 +928,66 @@ export function TopologyCanvas({
             </View>
           </View>
 
-          {/* Search & Flow Legend Bar */}
-          <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 10, alignItems: "center", justifyContent: "space-between", zIndex: 2 }}>
-            <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 10, alignItems: "center" }}>
-              {showCanvas ? <Text style={ui.hint}>连线颜色对应项目，异常和暂停使用状态色</Text> : null}
-              {selectedNodeId ? (
-                <Button ui={ui} size="sm" title="取消节点选中" variant="ghost" onPress={() => setSelectedNodeId(null)} />
-              ) : (
-                showCanvas ? <Text style={ui.hint}>在画布内按住 Ctrl 或 ⌘ 滚动可缩放</Text> : null
-              )}
+          {showCanvas && toolsOpen ? (
+            <View style={{ flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: 16, flexWrap: "wrap" }}>
+              <Button ui={ui} size="sm" title="−" accessibilityLabel="缩小" disabled={zoom <= 0.35} onPress={() => changeZoom(-0.1)} />
+              <Text style={ui.label}>{Math.round(zoom * 100)}%</Text>
+              <Button ui={ui} size="sm" title="+" accessibilityLabel="放大" disabled={zoom >= 1.8} onPress={() => changeZoom(0.1)} />
+              <Button ui={ui} size="sm" title="适应画布" icon="Scan" onPress={fitCanvas} />
+              <Button ui={ui} size="sm" title="重置布局" disabled={!hasTransforms} onPress={resetLayout} />
+              <Button ui={ui} size="sm" title={minimapOpen ? "收起缩略图" : "显示缩略图"} icon="Map" onPress={() => setMinimapOpen(open => !open)} />
+              <Button ui={ui} size="sm" disabled={reducedMotion}
+                title={reducedMotion ? "系统已减少动态效果" : quality === "high" ? "动效 · 完整" : quality === "balanced" ? "动效 · 简洁" : "动效 · 静态"}
+                onPress={() => setQuality(q => q === "high" ? "balanced" : q === "balanced" ? "minimal" : "high")} />
+              <Text style={ui.hint}>拖动画布平移 · Ctrl / ⌘ + 滚轮缩放</Text>
             </View>
-            <View style={{ minWidth: 190, maxWidth: 260, flex: 1 }}>
-              <TextInput
-                value={nodeSearch}
-                onChangeText={setNodeSearch}
-                placeholder="定位仓库或工单节点…"
-                placeholderTextColor={c.foregroundMuted}
-                style={[ui.input, { minHeight: 30, paddingVertical: 4, fontSize: 12 }]}
-              />
+          ) : null}
+          {sync === "error" && mode === "live" ? (
+            <View style={{ paddingHorizontal: 14 }}><Notice ui={ui} icon="RefreshCw" message="部分数据更新失败，已保留上次结果。正在自动重试。" /></View>
+          ) : null}
+          {search && showCanvas ? (
+            <View style={{ flexDirection: "row", gap: 8, alignItems: "center", paddingHorizontal: 16 }}>
+              <Text style={ui.body}>{matchedMemberIds?.size ? `匹配 ${matchedMemberIds.size} 个项目` : "未找到匹配的项目或工单"}</Text>
+              <Button ui={ui} size="sm" title="清除搜索" onPress={() => setNodeSearch("")} />
             </View>
-          </View>
+          ) : null}
+          {pathTraceMode ? (
+            <View style={{ paddingHorizontal: 16, gap: 6 }}>
+              <Text style={ui.label}>{trace ? `最近路径 · ${shownEvents.length} 条关联事件` : "所选项目暂无关联事件"}</Text>
+              <Text style={ui.body}>{shownEvents.slice(-4).map(evt => evt.summary).join("  →  ")}</Text>
+            </View>
+          ) : null}
 
           {/* Replay Bar */}
           {mode === "replay" ? (
-            <View style={[ui.inset, { padding: 10, gap: 8, zIndex: 2 }]}>
+            <View style={[ui.card, { marginHorizontal: 14, padding: 12, gap: 8, zIndex: 2 }]}>
               <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 8 }}>
                 <Button
                   ui={ui}
                   size="sm"
-                  title={replayPlaying ? "暂停" : "播放"}
+                  title={replayPlaying ? "暂停" : replayIndex + 1 >= orderedEvents.length ? "重新播放" : "播放"}
                   icon={replayPlaying ? "Pause" : "Play"}
                   variant="primary"
                   disabled={orderedEvents.length === 0}
-                  onPress={() => setReplayPlaying((p) => !p)}
+                  onPress={() => {
+                    if (replayIndex + 1 >= orderedEvents.length) setReplayIndex(0);
+                    setReplayPlaying(playing => !playing);
+                  }}
                 />
                 <Button
                   ui={ui}
                   size="sm"
-                  title="单步"
+                  title="上一步"
+                  disabled={!replayIndex}
+                  onPress={() => { setReplayPlaying(false); setReplayIndex(i => i - 1); }}
+                />
+                <Button
+                  ui={ui}
+                  size="sm"
+                  title="下一步"
                   variant="secondary"
                   disabled={replayIndex + 1 >= orderedEvents.length}
-                  onPress={() => setReplayIndex((i) => Math.min(orderedEvents.length - 1, i + 1))}
+                  onPress={() => { setReplayPlaying(false); setReplayIndex(i => i + 1); }}
                 />
                 <Button
                   ui={ui}
@@ -1341,6 +1002,8 @@ export function TopologyCanvas({
                     : `事件 ${replayIndex + 1} / ${orderedEvents.length} · #${orderedEvents[replayIndex]?.sequence ?? 0}`}
                 </Text>
               </View>
+              {replayEvent ? <Text style={ui.bodyStrong}>{replayEvent.summary} · {new Date(replayEvent.timestamp).toLocaleTimeString()}</Text> : null}
+              <Text style={ui.hint}>按时间回放事件与连线。节点和工单状态保留进入回放时的快照。</Text>
               {orderedEvents.length > 0 ? (
                 <ProgressBar ui={ui} progress={(replayIndex + 1) / orderedEvents.length} tone="warning" />
               ) : null}
@@ -1363,7 +1026,9 @@ export function TopologyCanvas({
               : {})}
             style={{
               position: "relative",
-              minHeight: ui.compact ? undefined : 260,
+              ...dotGridStyle,
+              marginHorizontal: stacked ? 12 : 16,
+              minHeight: stacked ? undefined : 260,
               overflow: "hidden",
               zIndex: 1,
             }}
@@ -1371,10 +1036,11 @@ export function TopologyCanvas({
             <View
               style={{
                 position: "relative",
-                flexDirection: ui.compact ? "column" : "row",
-                alignItems: ui.compact ? "stretch" : "center",
-                gap: ui.compact ? 10 : 44,
-                ...(Platform.OS === "web"
+                flexDirection: stacked ? "column" : "row",
+                alignItems: stacked ? "stretch" : "center",
+                gap: stacked ? 12 : 40,
+                paddingVertical: 8,
+                ...(showCanvas
                   ? ({
                       transform: [{ translateX: pan.x }, { translateY: pan.y }, { scale: zoom }],
                       transformOrigin: "top left",
@@ -1384,15 +1050,6 @@ export function TopologyCanvas({
             >
               {showCanvas ? (
                 <>
-                  <WebGLTopologyStage
-                    id={`topo-${set.id}`}
-                    routeKey="routing"
-                    width={stageSize.width}
-                    height={stageSize.height}
-                    accentColor={c.accent}
-                    signals={webglSignals}
-                    enabled={effectiveQuality === "high" && pageVisible}
-                  />
                   <EventFlowCanvas
                     ui={ui}
                     stageSize={stageSize}
@@ -1402,56 +1059,22 @@ export function TopologyCanvas({
                     anchorRects={anchorRects}
                     members={set.members}
                     projectColors={projectColors}
-                    selectedNodeId={selectedNodeId}
-                    hoveredId={hoveredId}
-                    eventQueue={eventQueue}
-                    activeFlows={activeFlows}
-                    eventCountsByMember={eventCountsByMember}
-                    pathTraceMode={pathTraceMode}
+                    focusId={hoveredId || focus}
+                    routes={routes}
+                    pulses={pulses}
                     matchedMemberIds={matchedMemberIds}
-                    entranceProgress={entranceProgress}
                     quality={effectiveQuality}
-                    reducedMotion={reducedMotion}
                     pageVisible={pageVisible}
                   />
                 </>
               ) : null}
 
               {/* Layer 1: Collection Main Coordinator */}
-              <View onLayout={onColLayout("hub")} style={{ flex: ui.compact ? undefined : 1, zIndex: 1 }}>
+              <View onLayout={onColLayout("hub")} style={{ flex: stacked ? undefined : 1, zIndex: 1 }}>
                 <View
                   onLayout={(e) => setHubLocal(e.nativeEvent.layout)}
-                  {...(showCanvas
-                    ? ({
-                        className: [
-                          effectiveQuality === "high" ? "ws-liquid-glass ws-edge-light ws-node-breathe" : "",
-                          "ws-fade-in",
-                        ]
-                          .filter(Boolean)
-                          .join(" "),
-                        onPointerDown: startNodeDrag("hub"),
-                        onPointerMove: (e: { nativeEvent?: { offsetX?: number; offsetY?: number } }) => {
-                          if (effectiveQuality !== "high" || !hubLocal) return;
-                          const ox = ((e.nativeEvent?.offsetX ?? hubLocal.width / 2) / Math.max(1, hubLocal.width) - 0.5) * 6;
-                          const oy = ((e.nativeEvent?.offsetY ?? hubLocal.height / 2) / Math.max(1, hubLocal.height) - 0.5) * -6;
-                          setHubTilt({ rx: oy, ry: ox });
-                        },
-                        onPointerLeave: () => setHubTilt({ rx: 0, ry: 0 }),
-                      } as object)
-                    : {})}
-                  style={{
-                    position: "relative",
-                    borderRadius: 12,
-                    ...(Platform.OS === "web"
-                      ? ({
-                          transform: [
-                            { translateX: nodeOffsets["hub"]?.x ?? 0 },
-                            { translateY: nodeOffsets["hub"]?.y ?? 0 },
-                            ...(effectiveQuality === "high" ? [{ perspective: 900 }, { rotateX: `${hubTilt.rx.toFixed(1)}deg` }, { rotateY: `${hubTilt.ry.toFixed(1)}deg` }] : []),
-                          ],
-                        } as never)
-                      : {}),
-                  }}
+                  {...(showCanvas ? { onPointerDown: startNodeDrag("hub") } : {})}
+                  style={showCanvas ? { transform: [{ translateX: nodeOffsets.hub?.x ?? 0 }, { translateY: nodeOffsets.hub?.y ?? 0 }] } : undefined}
                 >
                   <Press
                     ui={ui}
@@ -1463,29 +1086,29 @@ export function TopologyCanvas({
                       {
                         padding: 12,
                         gap: 10,
-                        backgroundColor: c.surface1,
-                        borderColor: selectedNodeId === "hub" ? c.accent : c.border,
+                        backgroundColor: c.surface0,
+                        borderColor: c.accent,
                         borderWidth: selectedNodeId === "hub" ? 2 : 1,
                       },
                     ]}
                   >
                     <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 6 }}>
                       <View style={{ flex: 1, minWidth: 0, flexDirection: "row", alignItems: "center", gap: 8 }}>
-                        <View style={{ width: 28, height: 28, borderRadius: 8, backgroundColor: c.surface2, alignItems: "center", justifyContent: "center" }}>
-                          <Glyph name="Waypoints" size={15} color={c.accent} />
+                        <View style={{ width: 28, height: 28, borderRadius: 8, backgroundColor: c.accent, alignItems: "center", justifyContent: "center" }}>
+                          <Glyph name="Waypoints" size={15} color={c.accentForeground} />
                         </View>
                         <Text style={[ui.label, { flexShrink: 1 }]}>{hubTitle}</Text>
                       </View>
-                      {showCanvas ? (
+                      {showCanvas && (toolsOpen || lockedNodes["hub"]) ? (
                         <Press ui={ui} role="button" label="锁定或解锁协调器位置" onPress={() => toggleLock("hub")} style={{ padding: 2 }}>
-                          <Glyph name={lockedNodes["hub"] ? "Lock" : "Unlock"} size={12} color={lockedNodes["hub"] ? c.accent : c.foregroundMuted} />
+                          <Glyph name={lockedNodes["hub"] ? "Lock" : "LockOpen"} size={12} color={lockedNodes["hub"] ? c.accent : c.foregroundMuted} />
                         </Press>
                       ) : null}
                     </View>
                     <View style={{ gap: 4 }}>
                       <Text style={ui.title}>{session?.name || set.name}</Text>
                       <View style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
-                        <NodePulseBeacon color={set.orchestratorAgentId ? c.statusSuccess : c.statusWarning} active={Boolean(set.orchestratorAgentId && working > 0)} reducedMotion={reducedMotion} size={6} />
+                        <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: set.orchestratorAgentId ? c.statusSuccess : c.statusWarning }} />
                         <Text style={[ui.hint, { flexShrink: 1 }]}>{set.orchestratorAgentId ? "已绑定" : session ? "未绑定协调器" : "未创建协调会话"}</Text>
                       </View>
                     </View>
@@ -1493,21 +1116,23 @@ export function TopologyCanvas({
                       <Button ui={ui} size="sm" title={`契约 ${set.contracts.length}`} icon="FileText" variant="ghost" onPress={() => openOutsideFullscreen(() => setContractsOpen(true))} />
                       {onDispatch ? <Button ui={ui} size="sm" title="派发" icon="Send" variant="primary" onPress={() => openOutsideFullscreen(() => onDispatch())} /> : null}
                     </View>
-                    {collection ? <Text style={ui.hint}>{coordinatorTickets.length} 张总协调器工单</Text> : null}
+                    {collection ? <Text style={ui.hint}>{coordinatorTickets.length} 张团队工单</Text> : null}
                   </Press>
                 </View>
               </View>
 
+              {stacked ? collaboration : null}
+
               {/* Layer 2: Project Coordinators (in multi-repo collection mode) */}
               {collection ? (
-                <View onLayout={onColLayout("rules")} style={{ flex: ui.compact ? undefined : 1.05, gap: 10, zIndex: 1 }}>
-                  <Text style={ui.eyebrow}>项目协调器（按仓库隔离）</Text>
+                <View onLayout={onColLayout("rules")} style={{ flex: stacked ? undefined : 1.21, gap: 8, zIndex: 1 }}>
+                  <Text style={ui.bodyStrong}>项目协调器</Text>
                   {set.members.map((m) => {
                     const agentId = projects[m.workspaceId];
                     const focused = hoveredId === m.workspaceId || selectedNodeId === m.workspaceId;
                     const dimmed = matchedMemberIds !== null && !matchedMemberIds.has(m.workspaceId);
                     const off = nodeOffsets[`rule:${m.workspaceId}`];
-                    const shaking = Boolean(shakingNodes[m.workspaceId]);
+
                     return (
                       <View
                         key={`project-${m.workspaceId}`}
@@ -1517,11 +1142,11 @@ export function TopologyCanvas({
                         }}
                         {...(Platform.OS === "web"
                           ? ({
-                              className: shaking ? "ws-shake" : undefined,
+
                               onPointerDown: startNodeDrag(`rule:${m.workspaceId}`),
                             } as object)
                           : {})}
-                        style={off ? ({ transform: [{ translateX: off.x }, { translateY: off.y }] } as never) : undefined}
+                        style={showCanvas && off ? ({ transform: [{ translateX: off.x }, { translateY: off.y }] } as never) : undefined}
                       >
                         <Press
                           ui={ui}
@@ -1533,25 +1158,28 @@ export function TopologyCanvas({
                           style={[
                             ui.card,
                             {
-                              padding: 12,
-                              gap: 6,
+                              paddingVertical: 10, paddingHorizontal: 12,
+                              gap: 5,
                               opacity: dimmed ? 0.35 : 1,
-                              borderColor: shaking ? c.statusDanger : focused ? c.accent : c.border,
-                              borderWidth: selectedNodeId === m.workspaceId || shaking ? 2 : 1,
+                              borderColor: m.status === "blocked" ? c.statusDanger : focused ? c.accent : c.border,
+                              borderWidth: 1,
                             },
                           ]}
                         >
                           <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
                             <Glyph name="Network" size={15} color={projectColors.get(m.workspaceId) ?? c.accent} />
                             <Text numberOfLines={1} style={[ui.bodyStrong, { flex: 1 }]}>{m.alias}</Text>
-                            {showCanvas ? (
+                            {showCanvas && (toolsOpen || lockedNodes[`rule:${m.workspaceId}`]) ? (
                               <Press ui={ui} role="button" label={`锁定 ${m.alias} 节点位置`} onPress={() => toggleLock(`rule:${m.workspaceId}`)} style={{ padding: 2 }}>
-                                <Glyph name={lockedNodes[`rule:${m.workspaceId}`] ? "Lock" : "Unlock"} size={12} color={lockedNodes[`rule:${m.workspaceId}`] ? c.accent : c.foregroundMuted} />
+                                <Glyph name={lockedNodes[`rule:${m.workspaceId}`] ? "Lock" : "LockOpen"} size={12} color={lockedNodes[`rule:${m.workspaceId}`] ? c.accent : c.foregroundMuted} />
                               </Press>
                             ) : null}
-                            <Pill ui={ui} tone={!m.wireEnabled ? "muted" : agentId ? "success" : "neutral"} label={!m.wireEnabled ? "已断开" : agentId ? "已创建" : "待委派"} />
                           </View>
-                          <Text numberOfLines={2} style={ui.hint}>{m.intentRule}</Text>
+                          <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+                            <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: !m.wireEnabled ? c.border : m.manuallyStopped ? c.statusWarning : agentId ? c.statusSuccess : c.foregroundMuted }} />
+                            <Text style={ui.hint}>{!m.wireEnabled ? "路由已断开" : m.manuallyStopped ? "已暂停" : agentId ? "已创建" : "待委派"}</Text>
+                            {m.intentRule && m.intentRule !== m.alias ? <Text numberOfLines={1} style={[ui.hint, { flex: 1 }]}>· {m.intentRule}</Text> : null}
+                          </View>
                         </Press>
                       </View>
                     );
@@ -1560,15 +1188,15 @@ export function TopologyCanvas({
               ) : null}
 
               {/* Layer 3: Ticket Workers */}
-              <View onLayout={onColLayout("workers")} style={{ flex: ui.compact ? undefined : 1.25, gap: 10, zIndex: 1 }}>
-                <Text style={ui.eyebrow}>{collection ? "项目工单" : "工单"}</Text>
+              <View onLayout={onColLayout("workers")} style={{ flex: stacked ? undefined : 1.27, gap: 8, zIndex: 1 }}>
+                <Text style={ui.bodyStrong}>{collection ? "项目工单" : "工单"}</Text>
                 {set.members.map((m) => {
                   const projectTickets = tickets.filter(ticket => !ticket.coordinator && ticket.workspaceId === m.workspaceId);
                   const focused = hoveredId === m.workspaceId || selectedNodeId === m.workspaceId;
                   const dimmed = matchedMemberIds !== null && !matchedMemberIds.has(m.workspaceId);
                   const off = nodeOffsets[`worker:${m.workspaceId}`];
                   const collapsed = Boolean(collapsedWorkers[m.workspaceId]);
-                  const shaking = Boolean(shakingNodes[m.workspaceId]);
+
                   return (
                     <View
                       key={`workers-${m.workspaceId}`}
@@ -1578,11 +1206,11 @@ export function TopologyCanvas({
                       }}
                       {...(Platform.OS === "web"
                         ? ({
-                            className: shaking ? "ws-shake" : undefined,
+
                             onPointerDown: startNodeDrag(`worker:${m.workspaceId}`),
                           } as object)
                         : {})}
-                      style={off ? ({ transform: [{ translateX: off.x }, { translateY: off.y }] } as never) : undefined}
+                      style={showCanvas && off ? ({ transform: [{ translateX: off.x }, { translateY: off.y }] } as never) : undefined}
                     >
                       <Press
                         ui={ui}
@@ -1594,11 +1222,11 @@ export function TopologyCanvas({
                         style={[
                           ui.card,
                           {
-                            padding: 12,
-                            gap: 8,
+                            paddingVertical: 10, paddingHorizontal: 12,
+                            gap: 5,
                             opacity: dimmed ? 0.35 : 1,
-                            borderColor: shaking ? c.statusDanger : focused ? c.accent : c.border,
-                            borderWidth: selectedNodeId === m.workspaceId || shaking ? 2 : 1,
+                            borderColor: m.status === "blocked" ? c.statusDanger : focused ? c.accent : c.border,
+                            borderWidth: 1,
                           },
                         ]}
                       >
@@ -1611,9 +1239,9 @@ export function TopologyCanvas({
                             <Text numberOfLines={1} style={[ui.bodyStrong, { flex: 1 }]}>{m.alias}</Text>
                           </View>
                           <View style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
-                            {showCanvas ? (
+                            {showCanvas && (toolsOpen || lockedNodes[`worker:${m.workspaceId}`]) ? (
                               <Press ui={ui} role="button" label={`锁定 ${m.alias} 工单组位置`} onPress={() => toggleLock(`worker:${m.workspaceId}`)} style={{ padding: 2 }}>
-                                <Glyph name={lockedNodes[`worker:${m.workspaceId}`] ? "Lock" : "Unlock"} size={12} color={lockedNodes[`worker:${m.workspaceId}`] ? c.accent : c.foregroundMuted} />
+                                <Glyph name={lockedNodes[`worker:${m.workspaceId}`] ? "Lock" : "LockOpen"} size={12} color={lockedNodes[`worker:${m.workspaceId}`] ? c.accent : c.foregroundMuted} />
                               </Press>
                             ) : null}
                             {projectTickets.length > 0 ? (
@@ -1627,7 +1255,7 @@ export function TopologyCanvas({
                                 <Glyph name={collapsed ? "ChevronDown" : "ChevronUp"} size={14} color={c.foregroundMuted} />
                               </Press>
                             ) : null}
-                            <Pill ui={ui} tone="neutral" label={`${projectTickets.length} 工单`} />
+                            {projectTickets.length ? <Pill ui={ui} tone="neutral" label={`${projectTickets.length} 工单`} /> : null}
                           </View>
                         </View>
                         {!collapsed ? (
@@ -1667,158 +1295,11 @@ export function TopologyCanvas({
                 })}
               </View>
 
-              {/* Layer 4 (Orca-style Right Collaboration Anchors): Shared Contracts, Task Board, Pending Attentions */}
-              {!ui.compact ? (
-                <View onLayout={onColLayout("anchors")} style={{ flex: 1.05, gap: 10, zIndex: 1 }}>
-                  <Text style={ui.eyebrow}>共享协作面板</Text>
-                  <Press
-                    ui={ui}
-                    role="button"
-                    label="打开团队黑板"
-                    onPress={() => openOutsideFullscreen(() => setBlackboardOpen(true))}
-                    onLayout={(e) => {
-                      const layout = e.nativeEvent.layout;
-                      setAnchorLocals((prev) => ({ ...prev, blackboard: layout }));
-                    }}
-                    style={[ui.card, { padding: 12, gap: 4, borderColor: blackboardPosts.length > 0 ? c.accent : c.border }]}
-                  >
-                    <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 6 }}>
-                      <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-                        <Glyph name="MessageSquareText" size={14} color={c.accent} />
-                        <Text style={ui.bodyStrong}>团队黑板</Text>
-                      </View>
-                      <Pill ui={ui} tone={blackboardTotal ? "success" : "muted"} label={blackboardTotal === null ? "待同步" : `${blackboardTotal} 帖`} />
-                    </View>
-                    <Text numberOfLines={1} style={ui.hint}>
-                      {blackboardPosts.length > 0
-                        ? `#${blackboardPosts[blackboardPosts.length - 1]!.seq} ${blackboardPosts[blackboardPosts.length - 1]!.author}：${blackboardPosts[blackboardPosts.length - 1]!.title || blackboardPosts[blackboardPosts.length - 1]!.body}`
-                        : "点击发帖或查看跨仓讨论"}
-                    </Text>
-                  </Press>
-
-                  <Press
-                    ui={ui}
-                    role="button"
-                    label="查看共享契约"
-                    onPress={() => openOutsideFullscreen(() => setContractsOpen(true))}
-                    onLayout={(e) => {
-                      const layout = e.nativeEvent.layout;
-                      setAnchorLocals((prev) => ({ ...prev, contracts: layout }));
-                    }}
-                    style={[ui.card, { padding: 12, gap: 4 }]}
-                  >
-                    <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 6 }}>
-                      <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-                        <Glyph name="FileText" size={14} color={c.accent} />
-                        <Text style={ui.bodyStrong}>共享契约</Text>
-                      </View>
-                      <Pill ui={ui} tone="neutral" label={`${set.contracts.length} 条`} />
-                    </View>
-                    <Text numberOfLines={1} style={ui.hint}>
-                      {set.contracts.length > 0 ? `最新：${set.contracts[0]!.key}` : "暂无共享契约，点击查看"}
-                    </Text>
-                  </Press>
-
-                  <Press
-                    ui={ui}
-                    role="button"
-                    label="打开共享任务板"
-                    onPress={() => openOutsideFullscreen(onOpenTaskboard)}
-                    onLayout={(e) => {
-                      const layout = e.nativeEvent.layout;
-                      setAnchorLocals((prev) => ({ ...prev, taskboard: layout }));
-                    }}
-                    style={[ui.card, { padding: 12, gap: 6 }]}
-                  >
-                    <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 6 }}>
-                      <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-                        <Glyph name="LayoutList" size={14} color={c.statusSuccess} />
-                        <Text style={ui.bodyStrong}>共享任务板</Text>
-                      </View>
-                    </View>
-                    <Text style={ui.hint}>
-                      {runningTickets} 进行中 · {pendingTickets} 待处理 · {completedTickets + otherEndedTickets} 已结束
-                      {otherEndedTickets > 0 ? `（${completedTickets} 已完成）` : ""}
-                    </Text>
-                    <ProgressBar ui={ui} progress={tickets.length > 0 ? completedTickets / tickets.length : 0} tone="success" />
-                  </Press>
-
-                  <Press
-                    ui={ui}
-                    role="button"
-                    label="打开计划与权限审批"
-                    onPress={() => openOutsideFullscreen(onOpenApprovals)}
-                    onLayout={(e) => {
-                      const layout = e.nativeEvent.layout;
-                      setAnchorLocals((prev) => ({ ...prev, attentions: layout }));
-                    }}
-                    style={[
-                      ui.card,
-                      {
-                        padding: 12,
-                        gap: 4,
-                        borderColor: pendingAttentionsCount > 0 ? c.statusWarning : c.border,
-                      },
-                    ]}
-                  >
-                    <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 6 }}>
-                      <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-                        <Glyph name="ShieldAlert" size={14} color={pendingAttentionsCount > 0 ? c.statusWarning : c.foregroundMuted} />
-                        <Text style={ui.bodyStrong}>计划与权限审批</Text>
-                      </View>
-                      <Pill
-                        ui={ui}
-                        tone={pendingAttentionsCount > 0 ? "warning" : "muted"}
-                        label={pendingAttentionsCount > 0 ? `${pendingAttentionsCount} 待决` : "无待决"}
-                      />
-                    </View>
-                    <Text style={ui.hint}>
-                      {pendingAttentionsCount > 0 ? "查看并处理审批" : "暂无待审批事项"}
-                    </Text>
-                  </Press>
-                </View>
-              ) : null}
+              {!stacked ? collaboration : null}
             </View>
 
-            {showCanvas && draggingGhost ? (
-              <>
-                <View
-                  pointerEvents="none"
-                  style={{
-                    position: "fixed",
-                    left: draggingGhost.x + 12,
-                    top: draggingGhost.y + 12,
-                    paddingHorizontal: 10,
-                    paddingVertical: 6,
-                    borderRadius: 8,
-                    borderWidth: 1,
-                    borderStyle: "dashed",
-                    borderColor: c.accent,
-                    backgroundColor: c.surface1,
-                    opacity: 0.72,
-                    zIndex: 40,
-                  } as never}
-                >
-                  <Text style={[ui.hint, { color: c.accent }]}>移动节点：{draggingGhost.label}</Text>
-                </View>
-                <View
-                  pointerEvents="none"
-                  style={{
-                    position: "absolute",
-                    left: 0,
-                    right: 0,
-                    top: "50%",
-                    height: 1,
-                    backgroundColor: c.accent,
-                    opacity: 0.25,
-                    zIndex: 0,
-                  }}
-                />
-              </>
-            ) : null}
-
           </View>
-          {showCanvas && minimapOpen ? (
+          {showCanvas && toolsOpen && minimapOpen ? (
             <View style={{ alignSelf: "flex-end", alignItems: "flex-end", gap: 4 }}>
               <TopologyMinimap
                 ui={ui}
@@ -1829,39 +1310,38 @@ export function TopologyCanvas({
                 anchorRects={anchorRects}
                 pan={pan}
                 zoom={zoom}
-                onRecenter={resetView}
+                onRecenter={setPan}
               />
-              <Text style={ui.hint}>点击缩略图恢复默认视角</Text>
+              <Text style={ui.hint}>点击缩略图定位</Text>
             </View>
           ) : null}
         </View>
 
         <View style={[ui.card, { padding: 16, gap: 12 }]}>
-          <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
-            <Text style={ui.eyebrow}>属性检查器</Text>
-            {selectedNodeId ? <Button ui={ui} size="sm" title="清除" variant="ghost" onPress={() => setSelectedNodeId(null)} /> : null}
-          </View>
+          {selectedNodeId ? (
+            <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
+              <Text style={ui.title}>节点详情</Text>
+              <Button ui={ui} size="sm" title="清除" variant="ghost" onPress={() => setSelectedNodeId(null)} />
+            </View>
+          ) : null}
 
           {!selectedNodeId ? (
-            <View style={{ gap: 12 }}>
-              <Notice ui={ui} icon="MousePointerClick" message="选中上方拓扑中的节点，即可查看职责、工单和快捷操作。" />
-              <View style={[ui.inset, { padding: 12, flexDirection: "row", alignItems: "center", gap: 12 }]}>
-                <DonutChart
-                  segments={flowBreakdown}
-                  trackColor={c.surface2}
-                  centerLabel={`${orderedEvents.length}`}
-                  centerColor={c.foreground}
-                />
-                <View style={{ flex: 1, gap: 4 }}>
-                  <Text style={ui.label}>事件流分布</Text>
-                  <Text style={ui.hint}>控制 {flowBreakdown[0]?.value ?? 0} · 数据 {flowBreakdown[1]?.value ?? 0} · 异常 {flowBreakdown[2]?.value ?? 0}</Text>
-                  {tickets.length > 0 ? (
-                    <DeterminateProgress ui={ui} completed={completedTickets} total={tickets.length} label="工单完成度" />
-                  ) : working > 0 ? (
-                    <IndeterminateBar ui={ui} label="协调器正在分析任务…" />
-                  ) : null}
-                </View>
+            <View style={{ flexDirection: "row", alignItems: "center", gap: 14, flexWrap: "wrap" }}>
+              <DonutChart
+                segments={flowBreakdown}
+                trackColor={c.surface2}
+                centerLabel={`${shownEvents.length}`}
+                centerColor={c.foreground}
+              />
+              <View style={{ flex: 2, minWidth: 170, gap: 5 }}>
+                <Text style={ui.title}>事件分布</Text>
+                <Text style={ui.hint}>控制 {flowBreakdown[0]?.value ?? 0} · 数据 {flowBreakdown[1]?.value ?? 0} · 异常 {flowBreakdown[2]?.value ?? 0} · 其他 {flowBreakdown[3]?.value ?? 0}</Text>
               </View>
+              {tickets.length > 0 ? (
+                <View style={{ flex: 1, minWidth: 220 }}>
+                  <DeterminateProgress ui={ui} completed={completedTickets} total={tickets.length} label="工单完成度" />
+                </View>
+              ) : null}
             </View>
           ) : selectedNodeId === "hub" ? (
             <View style={{ gap: 10 }}>
@@ -1886,7 +1366,10 @@ export function TopologyCanvas({
                 <Text style={ui.label}>路由职责</Text>
                 <Text style={ui.body}>{selectedMember.intentRule}</Text>
               </View>
-              <Text style={ui.hint}>累计关联事件：{eventCountsByMember[selectedMember.workspaceId] ?? 0} 条</Text>
+              {collection && !projects[selectedMember.workspaceId] ? (
+                <Text style={ui.hint}>首次委派时会创建项目协调器和对应会话。</Text>
+              ) : null}
+              <Text style={ui.hint}>当前范围关联事件：{projectEvents.length} 条</Text>
               <Switch
                 ui={ui}
                 value={selectedMember.wireEnabled}
@@ -1899,7 +1382,9 @@ export function TopologyCanvas({
                 {projects[selectedMember.workspaceId] && onOpenAgent ? (
                   <Button ui={ui} size="sm" title="项目协调器" icon="Network" onPress={() => openOutsideFullscreen(() => onOpenAgent(projects[selectedMember.workspaceId]!))} />
                 ) : null}
-                {onInspectProject ? (
+                {!collection ? (
+                  <Button ui={ui} size="sm" title="查看工单" onPress={() => openOutsideFullscreen(onOpenTaskboard)} />
+                ) : projects[selectedMember.workspaceId] && onInspectProject ? (
                   <Button ui={ui} size="sm" title="查看工单" onPress={() => openOutsideFullscreen(() => onInspectProject(selectedMember.workspaceId))} />
                 ) : null}
                 {onDispatch && selectedMember.wireEnabled ? (
@@ -1911,17 +1396,16 @@ export function TopologyCanvas({
         </View>
       </View>
 
-      {/* Bottom: Real-Time Event / Dataflow Feed (ORCA-inspired, strictly backed by RuntimeEventBus) */}
       <View style={[ui.card, { padding: 14, gap: 10 }]}>
         <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
           <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
             <Glyph name="Activity" size={15} color={c.accent} />
-            <Text style={ui.bodyStrong}>最近的数据流</Text>
+            <Text style={ui.bodyStrong}>运行事件</Text>
             <Pill ui={ui} tone="neutral" label={`${matchingEvents.length} 条`} />
-            <EventCadenceSparkline events={orderedEvents} color={c.accent} />
+            <EventCadenceSparkline events={shownEvents} color={c.accent} />
           </View>
           <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
-            {(["all", "control", "data", "error"] as const).map((kind) => (
+            {(["all", "control", "data", "event", "dependency", "metric", "error"] as const).map((kind) => (
               <Button
                 key={kind}
                 ui={ui}
@@ -1938,7 +1422,7 @@ export function TopologyCanvas({
           <EmptyIllustration
             ui={ui}
             kind="events"
-            message="暂无真实运行时事件。派发任务、委派项目或广播契约后，事件流将实时显示在此处。"
+            message={orderedEvents.length ? "当前筛选条件下没有事件。" : "派发任务或发帖后，协作记录会显示在这里。"}
           />
         ) : (
           <View style={{ gap: 6 }}>
@@ -1949,7 +1433,8 @@ export function TopologyCanvas({
                     <View style={{ width: 6, height: 6, borderRadius: 999, backgroundColor: v.color }} />
                     <Pill ui={ui} tone={evt.status === "error" ? "danger" : evt.status === "warning" ? "warning" : "neutral"} label={v.label} />
                     <Text numberOfLines={1} style={[ui.body, { flex: 1, minWidth: 0 }]}>{evt.summary}</Text>
-                    <Text style={ui.hint}>#{evt.sequence}</Text>
+                    <Text style={ui.hint}>{new Date(evt.timestamp).toLocaleTimeString()}</Text>
+                    {!stacked ? <Text style={ui.hint}>#{evt.sequence}</Text> : null}
                 </>;
                 const ticketId = evt.ticketId;
                 return ticketId && onOpenTicket ? (
@@ -1971,7 +1456,7 @@ export function TopologyCanvas({
 
       <Modal open={contractsOpen} onOpenChange={setContractsOpen} title={`共享契约 · ${set.name}`}>
         <Modal.Content>
-          <Text style={ui.hint}>保存后供新会话读取，广播会将已保存内容加入未结束工单的输入队列。</Text>
+          <Text style={ui.hint}>团队长期共用的接口、字段等约定。新会话会读取已保存的契约，也可以广播给未结束的工单。</Text>
           <SharedContractsList key={set.id} ui={ui} contracts={set.contracts} />
         </Modal.Content>
       </Modal>
@@ -1979,7 +1464,7 @@ export function TopologyCanvas({
       <Modal open={blackboardOpen} onOpenChange={setBlackboardOpen} title={`团队黑板 · ${session?.name || set.name}`}>
         <Modal.Content>
           <View style={{ gap: 10 }}>
-            <Text style={ui.hint}>会话级只追加公共空间（#1, #2…），用于跨仓库同步接口发现、提问与阻塞。</Text>
+            <Text style={ui.hint}>本会话的跨项目讨论，按发帖顺序保留进展、问题和决定。需要长期复用的约定可以保存到共享契约。</Text>
             {blackboardPosts.length === 0 ? (
               <EmptyIllustration ui={ui} kind="events" message="当前会话暂无黑板帖。协调器或开发者可在此发布跨仓协同信息。" />
             ) : (

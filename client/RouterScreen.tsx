@@ -30,7 +30,7 @@ import {TicketDetail, Tickets} from "./console/Tickets";
 import {Caption} from "./console/widgets";
 import {TopologyCanvas} from "./TopologyCanvas";
 import {PendingApprovals} from "./PendingApprovals";
-import {webglPool} from "./webgl-manager";
+import {usePageVisible} from "./tokens";
 import {SetEditorModal} from "./SetEditorModal";
 import {SharedContractsList} from "./SharedContractsList";
 import {type SessionScope, SessionScopeContext} from "./SessionScope";
@@ -107,7 +107,10 @@ export function RouterScreen({
   const [events, setEvents] = useState<RuntimeEventEnvelope[]>([]);
   const [blackboard, setBlackboard] = useState<{ items: BlackboardPost[]; total: number } | null>(null);
   const [topoMode, setTopoMode] = useState<"live" | "replay">("live");
-  const latestSeqRef = useRef(0);
+  const latestSeqRef = useRef<number | null>(null);
+  const [sync, setSync] = useState<"loading" | "ok" | "error">("loading");
+  const [liveEvents, setLiveEvents] = useState<RuntimeEventEnvelope[]>([]);
+  const visible = usePageVisible();
 
   const [editorOpen, setEditorOpen] = useState(false);
   const [editingCurrent, setEditingCurrent] = useState(false);
@@ -148,61 +151,53 @@ export function RouterScreen({
   const activeSet = state.sets.find((s) => s.id === state.activeSetId) ?? state.sets[0];
   const hasSession = Boolean(activeSet?.selectedSessionId && !activeSet.deletion);
   useEffect(() => {
-    latestSeqRef.current = 0;
+    latestSeqRef.current = null;
+    setTopoMode("live");
+    setLiveEvents([]);
+    setSync("loading");
     setEvents([]);
     setBlackboard(null);
   }, [activeSet?.id, activeSet?.selectedSessionId, scope.projectId]);
 
   useEffect(() => {
-    if (!loaded || nav !== "routing" || !activeSet?.selectedSessionId || activeSet.deletion || action.busy || editorOpen || dispatchOpen || bindOpen || deleteOpen) return;
+    if (!loaded || nav !== "routing" || !visible || topoMode === "replay" || !activeSet?.selectedSessionId ||
+        activeSet.deletion || action.busy || editorOpen || dispatchOpen || bindOpen || deleteOpen) return;
     let current = true, running = false;
-    const fetchEvents = async () => {
-      try {
-        const [res, bb] = await Promise.all([
-          eventsRpc({
-            setId: activeSet.id,
-            sessionId: activeSet.selectedSessionId,
-            projectId: scope.projectId,
-            sinceSeq: latestSeqRef.current,
-            limit: 120,
-          }),
-          bbListRpc({
-            setId: activeSet.id,
-            sessionId: activeSet.selectedSessionId,
-            limit: 50,
-          }),
-        ]);
-        if (!current) return;
-        setBlackboard(bb);
-        if (res.items.length > 0) {
-          latestSeqRef.current = res.latestSeq;
-          setEvents(prev => {
-            const seen = new Set(prev.map(e => e.eventId));
-            const merged = [...prev, ...res.items.filter(e => !seen.has(e.eventId))];
-            return merged.slice(-200);
-          });
-        }
-      } catch { /* Keep existing event buffer on transient failure. */ }
-    };
-    void fetchEvents();
-    const timer = setInterval(async () => {
+    const poll = async () => {
       if (running) return;
       running = true;
       const version = loadVersion.current;
+      const since = latestSeqRef.current;
+      const params = { setId: activeSet.id, sessionId: activeSet.selectedSessionId };
       try {
-        const [next] = await Promise.all([
+        const [stateResult, eventResult, boardResult] = await Promise.allSettled([
           listState(scope),
-          topoMode === "live" ? fetchEvents() : Promise.resolve(),
+          eventsRpc({ ...params, projectId: scope.projectId, sinceSeq: since ?? undefined, order: "desc", limit: 200 }),
+          bbListRpc({ ...params, limit: 50 }),
         ]);
         if (!current || version !== loadVersion.current) return;
-        if (next.sets.some(set => set.id === activeSet.id)) setState({ ...next, activeSetId: activeSet.id });
-        else { ++loadVersion.current; setScope({}); setStack([]); setState(next); }
-      } catch { /* Keep the current view; manual refresh reports request failures. */ }
-      finally { running = false; }
-    }, 3000);
+        if (stateResult.status === "fulfilled") {
+          const next = stateResult.value;
+          if (next.sets.some(set => set.id === activeSet.id)) setState({ ...next, activeSetId: activeSet.id });
+          else { ++loadVersion.current; setScope({}); setStack([]); setState(next); return; }
+        }
+        if (boardResult.status === "fulfilled") setBlackboard(boardResult.value);
+        if (eventResult.status === "fulfilled") {
+          const res = eventResult.value;
+          latestSeqRef.current = res.latestSeq;
+          const batch = [...res.items].sort((a, b) => a.sequence - b.sequence);
+          if (batch.length) {
+            setEvents(previous => [...previous, ...batch].slice(-200));
+            if (since !== null) setLiveEvents(batch);
+          }
+        }
+        setSync([stateResult, eventResult, boardResult].some(result => result.status === "rejected") ? "error" : "ok");
+      } finally { running = false; }
+    };
+    void poll();
+    const timer = setInterval(poll, 3000);
     return () => { current = false; clearInterval(timer); };
-  }, [loaded, nav, topoMode, activeSet?.id, activeSet?.selectedSessionId, activeSet?.deletion, scope, listState, eventsRpc, bbListRpc, action.busy, editorOpen, dispatchOpen, bindOpen, deleteOpen]);
-
+  }, [loaded, nav, visible, topoMode, activeSet?.id, activeSet?.selectedSessionId, activeSet?.deletion, scope, listState, eventsRpc, bbListRpc, action.busy, editorOpen, dispatchOpen, bindOpen, deleteOpen]);
 
   useEffect(() => {
     const trimmed = query.trim();
@@ -249,9 +244,6 @@ export function RouterScreen({
   };
 
   const detail = stack.at(-1) ?? null;
-  useEffect(() => {
-    if (nav !== "routing" || detail) webglPool.disposeByRoute("routing");
-  }, [nav, detail]);
 
   if (loadError) {
     return (
@@ -557,6 +549,8 @@ export function RouterScreen({
                       ui={ui}
                       set={activeSet}
                       events={events}
+                      liveEvents={liveEvents}
+                      sync={sync}
                       blackboardPosts={blackboard?.items}
                       blackboardTotal={blackboard?.total ?? null}
                       onPostBlackboard={async (input) => {
@@ -577,7 +571,7 @@ export function RouterScreen({
                         action.toast.show(`已发布黑板帖 #${created.seq}`, { variant: "success" });
                       }}
                       mode={topoMode}
-                      onModeChange={setTopoMode}
+                      onModeChange={mode => { setLiveEvents([]); setTopoMode(mode); }}
                       onOpenAgent={openAgent}
                       onOpenTicket={openTicket}
                       onOpenTaskboard={() => setNav("tickets")}

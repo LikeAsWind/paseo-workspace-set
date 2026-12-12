@@ -3,30 +3,6 @@ import { Platform } from "react-native";
 import type { FlowKind } from "../shared/events";
 import type { Ui } from "./ui";
 
-export const MOTION_TOKENS = {
-  duration: {
-    fast: 140,
-    normal: 200,
-    slow: 320,
-  },
-  easing: {
-    standard: "cubic-bezier(0.22, 1, 0.36, 1)",
-    decelerate: "cubic-bezier(0, 0, 0.2, 1)",
-  },
-  particle: {
-    maxActive: 64,
-    maxPerEvent: 4,
-    speedByKind: {
-      control: 0.024,
-      data: 0.02,
-      event: 0.018,
-      dependency: 0.016,
-      metric: 0.022,
-      error: 0.028,
-    } satisfies Record<FlowKind, number>,
-  },
-} as const;
-
 export function flowVisual(ui: Ui, kind: FlowKind): {
   label: string;
   color: string;
