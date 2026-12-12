@@ -4,7 +4,6 @@ import {useCallback, useEffect, useRef, useState} from "react";
 import {Platform, Text, View} from "react-native";
 import type {ConsoleSearch} from "../shared/console";
 import type {BlackboardPost, RuntimeEventEnvelope} from "../shared/events";
-import {projectPathKey} from "../shared/project-path";
 import {
   blackboardListRpc,
   blackboardPostRpc,
@@ -42,7 +41,6 @@ import {
   errorMessage,
   Glyph,
   Notice,
-  Pill,
   Press,
   SectionHeader,
   SkeletonBlock,
@@ -54,7 +52,6 @@ import {
 interface HostWorkspaceItem {
   id: string;
   name?: string | null;
-  directory?: string;
   cwd?: string;
 }
 
@@ -138,7 +135,6 @@ export function RouterScreen({
       (wsPage.entries ?? []).filter(ws => ws.metadata?.["workspace-set/role"] !== "coordinator").map((ws) => ({
         id: ws.id,
         name: ws.name ?? undefined,
-        directory: ws.workspaceDirectory ?? ws.projectRootPath ?? undefined,
       })),
     );
     setLoaded(true);
@@ -289,11 +285,6 @@ export function RouterScreen({
     );
   }
 
-  const boundIds = new Set(activeSet?.members.map((m) => m.workspaceId) ?? []);
-  const boundPaths = new Set(activeSet?.members.map((m) => projectPathKey(m.cwd)) ?? []);
-  const isolatedWorkspaces = hostWorkspaces.filter((w) =>
-    !boundIds.has(w.id) && (!w.directory || !boundPaths.has(projectPathKey(w.directory))),
-  );
   const wired = activeSet?.members.filter((m) => m.wireEnabled).length ?? 0;
   const pendingAttentions = activeSet?.attentions.filter((a) => a.status === "pending") ?? [];
 
@@ -667,25 +658,6 @@ export function RouterScreen({
                           onRefresh={loadData} onOpenAgent={openAgent}
                           modal={{ open: approvalsOpen, onOpenChange: setApprovalsOpen }} />
                       </View>
-                    </View>
-
-                    {/* Isolated Workspaces */}
-                    <View style={[ui.card, { padding: 14, gap: 10 }]}>
-                      <SectionHeader
-                        ui={ui}
-                        title="未纳入工作区"
-                        count={isolatedWorkspaces.length}
-                        subtitle="目录未加入当前团队"
-                      />
-                      {isolatedWorkspaces.length === 0 ? (
-                        <Text style={ui.hint}>当前所有工作区均已纳入调度范围。</Text>
-                      ) : (
-                        <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
-                          {isolatedWorkspaces.map((w) => (
-                            <Pill key={w.id} ui={ui} tone="muted" label={w.name || w.id} />
-                          ))}
-                        </View>
-                      )}
                     </View>
                   </View>
                 ) : null}
