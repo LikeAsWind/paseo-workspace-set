@@ -118,7 +118,7 @@ export function createOrchestratorTools(setId: string, runtime: PaseoRuntime, hi
   }), tool({
     name: "dispatch_to_workspace", description: "向授权工作区提交明确任务，由官方 Engine 创建 Ticket 并排队执行。请用 title 提供概括工作目标的简短任务名，不要照抄开场白；Worker 会话自动加项目别名前缀。追问复用 threadId；重试同一消息复用 requestId。",
     schema: z.object({ targetWorkspaceId: z.string().min(1), taskPrompt: z.string().min(1), title: z.string().optional().describe("建议 10–20 字的任务名，例如：新增订单分页接口。省略时从任务首句提取，最多 32 字。"), parent_ticket_id: z.string().optional().describe("项目协调器拆分子工单时必须填写原总任务 ID"), threadId: z.string().optional(), requestId: z.string().optional() }),
-    execute: async args => { if (runtime.projectId && !args.parent_ticket_id) throw new Error("项目任务必须指定总任务 ID"); return runtime.dispatch(args.targetWorkspaceId, args.taskPrompt, args.threadId, args.requestId, args.title, args.parent_ticket_id); },
+    execute: async args => { if (runtime.projectId && !args.parent_ticket_id) throw new Error("项目任务必须指定总任务 ID"); return runtime.dispatch(args.targetWorkspaceId, args.taskPrompt, args.threadId, args.requestId, args.title, { parentTicketId: args.parent_ticket_id }); },
   }), tool({
     name: "orchestrator_ticket_retry", description: "按人工要求重试阻塞或失败的 Ticket。", schema: z.object({ ticket_id: z.string() }),
     execute: async args => runtime.engine.retryTicket(args.ticket_id),

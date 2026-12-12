@@ -366,6 +366,28 @@ it("opens project coordinators before their mapping exists and injects the proje
   expect(reopened.appendSystemPrompt.join("\n")).toContain("You coordinate one project");
 });
 
+it("dispatches a selected project from the panel without requiring the root agent to delegate", async () => {
+  const { save, create, input, handlers, paseo, reused, autoAgent, readPluginState } = await boot();
+  const set = await save({ ...input, members: [...input.members, { ...input.members[0], workspaceId: "api", alias: "api" }] });
+  const session = await create(set.id);
+  const sessionId = session.selectedSessionId!;
+  const dispatch = handlers.get("workspace_set.console.dispatch");
+  const { hierarchyFor, runtimeFor } = await import("../server/paseo/manager");
+  const { ticketId } = await dispatch({ setId: set.id, sessionId, workspaceId: "api", text: "Repair API pagination" }, { paseo });
+  const root = await runtimeFor(paseo, set.id, undefined, sessionId);
+  await root.idle();
+  const projects = (await readPluginState()).sets[0].sessions![0].projects;
+  expect(Object.keys(projects)).toEqual(["api"]);
+  expect(reused.agents.create).toHaveBeenCalledOnce();
+  const hierarchy = await hierarchyFor(paseo, set.id, sessionId);
+  const [delegation] = await hierarchy.status(ticketId);
+  expect(delegation.workspaceId).toBe("api");
+  await expect(hierarchy.delegate(ticketId, "web", "Work elsewhere")).rejects.toThrow("指定项目");
+  await expect(hierarchy.delegate(ticketId, "api", "Try again", "another-id")).resolves.toMatchObject({ triggerId: delegation.triggerId });
+  expect(await hierarchy.status(ticketId)).toHaveLength(1);
+  expect(autoAgent.send.mock.calls.flat().join("\n")).toContain("project_delegation");
+});
+
 it("keeps plan briefs in the submitting session and sends decisions back without answering native permissions", async () => {
   const { save, create, input, hooks, handlers, paseo, autoAgent } = await boot();
   const set = await save({ ...input, members: [...input.members, { ...input.members[0], workspaceId: "api", alias: "api" }] });

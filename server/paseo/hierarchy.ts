@@ -15,6 +15,10 @@ export class SessionHierarchy {
     if (root.paused()) throw new Error("当前协调会话已暂停");
     if (!root.allowedWorkspace(workspaceId)) throw new Error("项目已停用或不属于当前会话");
     const original = root.store.triggers.get(parent.origin.triggerId)!;
+    if (typeof original.meta.selectedProjectId === "string") {
+      if (original.meta.selectedProjectId !== workspaceId) throw new Error("该工单只允许委派给用户指定项目");
+      requestId = parentTicketId;
+    }
     if (original.source.startsWith("github-") && original.meta.workspaceId !== workspaceId) throw new Error("外部请求不允许扩大到其他仓库");
     const relations = root.store.get<Delegation[]>(`paseo:delegations:${parentTicketId}`) ?? [];
     const previous = relations.find(item => item.requestId === requestId);

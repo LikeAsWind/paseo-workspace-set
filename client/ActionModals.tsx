@@ -5,7 +5,8 @@ import { useEffect, useState } from "react";
 import { Text, View } from "react-native";
 import { bindOrchestratorRpc, consoleDispatchRpc } from "../shared/rpc";
 import type { WorkspaceSet } from "../shared/schema";
-import { Button, Chip, Glyph, Notice, Pill, Press, errorMessage, memberStatus, useAction, type Ui } from "./ui";
+import { selectedSession } from "../shared/sessions";
+import { Button, Chip, Glyph, Notice, Pill, Press, errorMessage, useAction, type Ui } from "./ui";
 
 interface HostAgentItem {
   id: string;
@@ -42,30 +43,35 @@ export function DispatchModal({
 }) {
   const dispatch = useRpc(consoleDispatchRpc);
   const action = useAction();
-  const wiredMembers = set.members.filter((m) => m.wireEnabled);
+  const session = selectedSession(set, set.selectedSessionId);
+  const isMultiProject = session?.mode === "collection";
+  const wiredMembers = set.members.filter((m) => m.wireEnabled && !m.manuallyStopped);
+  const defaultTarget = wiredMembers.find(member => member.workspaceId === initialWorkspaceId)?.workspaceId ?? wiredMembers[0]?.workspaceId ?? "";
+  const targetLabel = isMultiProject ? "目标项目协调器" : "目标项目";
   const [workspaceId, setWorkspaceId] = useState(
-    () => initialWorkspaceId || wiredMembers[0]?.workspaceId || set.members[0]?.workspaceId || "",
+    () => defaultTarget,
   );
   const [text, setText] = useState("");
   const [submitted, setSubmitted] = useState(false);
 
   useEffect(() => {
     if (!open) return;
-    setWorkspaceId(initialWorkspaceId || wiredMembers[0]?.workspaceId || set.members[0]?.workspaceId || "");
+    setWorkspaceId(defaultTarget);
     setText("");
     setSubmitted(false);
-  }, [open, initialWorkspaceId, set.id]);
+  }, [open, defaultTarget, set.id, set.selectedSessionId]);
 
-  const targetError = submitted && !workspaceId ? "请选择目标工作区。" : "";
+  const validTarget = wiredMembers.some(member => member.workspaceId === workspaceId);
+  const targetError = submitted && !validTarget ? `请选择${targetLabel}。` : "";
   const textError = submitted && !text.trim() ? "请输入需要派发的任务指令。" : "";
 
   const handleSubmit = async () => {
     setSubmitted(true);
     const trimmed = text.trim();
-    if (!workspaceId || !trimmed) return;
+    if (!validTarget || !trimmed || !set.orchestratorAgentId) return;
     await action.run("dispatch", async () => {
       const result = await dispatch({ setId: set.id, sessionId: set.selectedSessionId, workspaceId, text: trimmed });
-      action.toast.show(`任务已派发（工单 ${result.ticketId.slice(0, 8)}）`, { variant: "success" });
+      action.toast.show(`任务已入队（工单 ${result.ticketId.slice(0, 8)}）`, { variant: "success" });
       onOpenChange(false);
       onDispatched?.({ ...result, workspaceId });
     });
@@ -81,23 +87,21 @@ export function DispatchModal({
                 ui={ui}
                 icon="AlertTriangle"
                 title="尚未绑定协调者"
-                message="可从协调会话卡片设置主协调器。直接派发仍会创建工单并入队。"
+                message="请先在协调会话卡片绑定主协调器。"
               />
             ) : null}
 
             <View style={{ gap: 8 }}>
-              <Text style={ui.label}>目标工作区（仅已接通连线的工作区可接收派发）</Text>
+              <Text style={ui.label}>{targetLabel}</Text>
               {wiredMembers.length === 0 ? (
-                <Text style={ui.error}>当前集合没有已接通连线的工作区，请先接通至少一个工作区。</Text>
+                <Text style={ui.error}>当前会话没有可派发的项目，请检查项目是否已启用。</Text>
               ) : (
                 <View
                   accessibilityRole="radiogroup"
-                  accessibilityLabel="目标工作区"
+                  accessibilityLabel={targetLabel}
                   style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}
                 >
-                  {wiredMembers.map((m) => {
-                    const status = memberStatus(m);
-                    return (
+                  {wiredMembers.map((m) => (
                       <View key={m.workspaceId} style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
                         <Chip
                           ui={ui}
@@ -105,10 +109,9 @@ export function DispatchModal({
                           selected={workspaceId === m.workspaceId}
                           onPress={() => setWorkspaceId(m.workspaceId)}
                         />
-                        {m.manuallyStopped ? <Pill ui={ui} tone={status.tone} label="暂停" /> : null}
+                        {isMultiProject && !session?.projects[m.workspaceId] ? <Pill ui={ui} tone="muted" label="首次派发时创建" /> : null}
                       </View>
-                    );
-                  })}
+                  ))}
                 </View>
               )}
               {targetError ? <Text style={ui.error}>{targetError}</Text> : null}
@@ -118,7 +121,7 @@ export function DispatchModal({
               <Text style={ui.label}>任务指令</Text>
               <TextInput
                 accessibilityLabel="任务指令"
-                placeholder="描述要该工作区执行的具体开发、排查或修复任务…"
+                placeholder="描述目标项目要执行的具体任务…"
                 placeholderTextColor={ui.c.foregroundMuted}
                 multiline
                 style={[ui.input, { minHeight: 120, textAlignVertical: "top" }, textError ? { borderColor: ui.c.statusDanger } : null]}
@@ -126,7 +129,9 @@ export function DispatchModal({
                 onChangeText={setText}
               />
               {textError ? <Text style={ui.error}>{textError}</Text> : null}
-              <Text style={ui.hint}>任务会直接进入目标工作区工单队列，并由执行器自动拉起独立 Git 工作树会话。</Text>
+              <Text style={ui.hint}>{isMultiProject
+                ? "任务入队后会自动委派给所选项目协调器。项目协调器拆分工单，Worker 在独立 Git 工作树内执行。"
+                : "任务进入项目工单队列，Worker 在独立 Git 工作树内执行。"}</Text>
             </View>
           </ScrollView>
 
@@ -138,7 +143,7 @@ export function DispatchModal({
               variant="primary"
               icon="Send"
               busy={action.busy === "dispatch"}
-              disabled={action.busy !== null || wiredMembers.length === 0}
+              disabled={action.busy !== null || wiredMembers.length === 0 || !set.orchestratorAgentId}
               onPress={handleSubmit}
             />
           </View>

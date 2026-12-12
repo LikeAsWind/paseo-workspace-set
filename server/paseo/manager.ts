@@ -58,6 +58,7 @@ function bootstrap(paseo: Paseo, set: WorkspaceSet, origin?: SettingsOrigin, sta
     if (runtime.isControl && !set.deletion) {
       const hierarchy = new SessionHierarchy({ root: runtime, project: workspaceId => projectRuntimeFor(paseo, set.id, session!.id, workspaceId) });
       runtime.onParentStop = parentId => hierarchy.stopChildren(parentId);
+      runtime.onProjectDispatch = (...args) => hierarchy.delegate(...args);
     }
   }
   if (start) {

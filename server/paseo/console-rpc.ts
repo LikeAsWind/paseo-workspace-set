@@ -169,7 +169,7 @@ export function registerConsoleRpc(server: PluginServerContext): void {
   });
   server.handle(consoleDispatchRpc, async ({ sessionId, projectId, setId, workspaceId, text }, { paseo }) => {
     const { runtime } = await hostFor(paseo, setId, sessionId, projectId);
-    return runtime.dispatch(workspaceId, text);
+    return runtime.dispatch(workspaceId, text, undefined, undefined, undefined, { delegateToProject: true });
   });
   registerBlackboardRpcs(server);
 }

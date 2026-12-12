@@ -23,6 +23,7 @@ import { sourceId } from "./github-source";
 import { recordSettings, settingsRevision } from "./management";
 import { policyEffects, type Settings, type SettingsOrigin } from "../superagent/policy.ts";
 import type { RuntimeEventBus } from "./event-bus";
+import type { SessionHierarchy } from "./hierarchy";
 
 type Paseo = PluginHandlerContext["paseo"];
 export interface WorkerBinding { agentId: string; assignmentId: string; directory: string }
@@ -60,6 +61,7 @@ export class PaseoRuntime {
   private readonly outbox: Outbox;
   private started = false;
   onParentStop?: (ticketId: string) => void | Promise<void>;
+  onProjectDispatch?: SessionHierarchy["delegate"];
   private readonly githubHealth = new Map<string, ReturnType<HealthBoard["claim"]>>();
   private readonly lifetime = new AbortController();
   private readonly busy = new Set<string>();
@@ -238,7 +240,9 @@ export class PaseoRuntime {
     return characters.length > 32 ? `${characters.slice(0, 31).join("")}…` : characters.join("");
   }
 
-  dispatch(workspaceId: string, text: string, threadId: string = randomUUID(), messageId: string = randomUUID(), title?: string, parentTicketId?: string): { ticketId: string; triggerId: string } {
+  dispatch(workspaceId: string, text: string, threadId: string = randomUUID(), messageId: string = randomUUID(), title?: string,
+    options: { parentTicketId?: string; delegateToProject?: boolean } = {}): { ticketId: string; triggerId: string } {
+    const { parentTicketId, delegateToProject } = options;
     if (this.projectId && !parentTicketId) throw new Error("请在主协调器视图创建总任务，再委派项目工作");
     if (!this.parentAllowed({ parentTicketId })) throw new Error("总任务已结束");
     if (this.paused()) throw new Error("工作区集合已暂停");
@@ -249,7 +253,10 @@ export class PaseoRuntime {
     const trigger: Trigger = { id: this.options.sessionId ? key(this.options.set.id, this.sessionId!, this.projectId || "", messageId) : key(this.options.set.id, messageId), source: "paseo",
       threads: [{ source: "paseo", id: `${workspaceId}:${threadId}` }], actor: { source: "paseo", id: this.sessionId || parent },
       human: true, addressed: "direct", at: new Date().toISOString(), text,
-      channel: { source: "paseo", thread: `${workspaceId}:${threadId}`, address: { agentId: parent } }, meta: { workspaceId, cwd: member.cwd, ...(parentTicketId ? { parentTicketId } : {}) } };
+      channel: { source: "paseo", thread: `${workspaceId}:${threadId}`, address: { agentId: parent } }, meta: {
+        workspaceId, cwd: member.cwd, ...(parentTicketId ? { parentTicketId } : {}),
+        ...(this.isControl && delegateToProject ? { selectedProjectId: workspaceId } : {}),
+      } };
     this.engine.receive(trigger);
     const owner = followupOwners(trigger, this.store)[0];
     const decision = owner ? undefined : this.engine.decide(trigger.id, { kind: "accept", title: this.summarizeTitle(text, title), scope: text,
@@ -307,8 +314,17 @@ export class PaseoRuntime {
     if (this.isControl) {
       const agentId = this.coordinatorAgentId;
       if (!agentId) throw new Later("No coordinator bound");
+      const selectedProject = origin?.meta.selectedProjectId;
+      let projectDelegation;
+      if (typeof selectedProject === "string") {
+        if (!this.onProjectDispatch) throw new Error("项目委派尚未就绪");
+        projectDelegation = await this.onProjectDispatch(ticketId, selectedProject, ticket.mandate.scope, ticketId);
+        if (!this.current(ticketId, assignmentId)) return;
+      }
       this.store.set(`paseo:worker:${ticketId}`, { agentId, assignmentId, directory: this.options.directory });
-      await this.options.paseo.agents.ref(agentId).send(JSON.stringify({ kind: "collection_task", ticket_id: ticketId, title: ticket.title, scope: ticket.mandate.scope }), { messageId: assignmentId, activeTurnBehavior: "steer" });
+      await this.options.paseo.agents.ref(agentId).send(JSON.stringify({ kind: "collection_task", ticket_id: ticketId, title: ticket.title, scope: ticket.mandate.scope,
+        ...(projectDelegation ? { project_delegation: projectDelegation } : {}),
+      }), { messageId: assignmentId, activeTurnBehavior: "steer" });
       this.engine.assignmentStarted(ticketId, assignmentId);
       return;
     }
