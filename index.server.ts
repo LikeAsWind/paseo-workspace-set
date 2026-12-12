@@ -244,7 +244,7 @@ export default function contribute(server: PluginServerContext) {
     });
   });
 
-  server.handle(resolveAttentionRpc, async ({ setId, sessionId, projectId, attentionId, decision, message }, { paseo }) => {
+  server.handle(resolveAttentionRpc, ({ setId, sessionId, projectId, attentionId, decision, message }, { paseo }) => serializeCoordinator(async () => {
     const state = await readPluginState(), set = state.sets.find(item => item.id === setId);
     const attention = set?.attentions.find(item => item.id === attentionId);
     const runtimes = await scopedRuntimes(paseo, setId, sessionId);
@@ -254,14 +254,20 @@ export default function contribute(server: PluginServerContext) {
       throw new Error("审批项不存在、已处理或不属于当前会话");
     }
     if (attention.inConversationOnly) throw new Error("请在原对话中选择此请求的处理选项");
-    await paseo.agents.ref(attention.agentId).respondToPermission({ requestId: attention.requestId,
-      response: decision === "allow" ? { behavior: "allow" } : { behavior: "deny", message: message || "人工拒绝" } });
+    const agent = paseo.agents.ref(attention.agentId);
+    if (attention.source === "brief") {
+      await agent.send(JSON.stringify({ kind: "brief_decision", attentionId, title: attention.title, decision, message }),
+        { messageId: attentionId, activeTurnBehavior: "queue" });
+    } else {
+      await agent.respondToPermission({ requestId: attention.requestId,
+        response: decision === "allow" ? { behavior: "allow" } : { behavior: "deny", message: message || "人工拒绝" } });
+    }
     return mutatePluginState(current => {
       const updated = current.sets.find(item => item.id === setId)!;
       updated.attentions.find(item => item.id === attentionId)!.status = decision;
       return updated;
     });
-  });
+  }));
 
   server.handle(bindOrchestratorRpc, async ({ setId, sessionId, agentId, workspaceId }, { paseo }) => serializeCoordinator(async () => {
     const currentSet = (await readPluginState()).sets.find(set => set.id === setId);

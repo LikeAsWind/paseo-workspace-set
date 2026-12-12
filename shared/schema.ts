@@ -66,6 +66,7 @@ export type SharedContract = z.infer<typeof SharedContractSchema>;
 
 export const AttentionItemSchema = z.object({
   id: z.string(),
+  source: z.enum(["permission", "brief"]).optional(),
   workspaceId: z.string(),
   agentId: z.string(),
   requestId: z.string(),

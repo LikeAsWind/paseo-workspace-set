@@ -87,7 +87,7 @@ export function registerOrchestrationHooks(server: PluginServerContext) {
     const recorded = await mutatePluginState(state => {
       const current = state.sets.find(item => item.id === setId && !item.deletion);
       if (!current || current.attentions.some(item => item.agentId === agent.id && item.requestId === request.id)) return false;
-      current.attentions.push({ id: randomUUID(), workspaceId, agentId: agent.id, requestId: request.id,
+      current.attentions.push({ id: randomUUID(), source: "permission", workspaceId, agentId: agent.id, requestId: request.id,
         title: `${approverLabel} · ${request.title || (request.kind === "plan" ? "计划待审批" : "需要人工确认")}`,
         detail: JSON.stringify(request), inConversationOnly, status: "pending", createdAt: new Date().toISOString() });
       return true;

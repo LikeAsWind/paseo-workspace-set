@@ -366,6 +366,38 @@ it("opens project coordinators before their mapping exists and injects the proje
   expect(reopened.appendSystemPrompt.join("\n")).toContain("You coordinate one project");
 });
 
+it("keeps plan briefs in the submitting session and sends decisions back without answering native permissions", async () => {
+  const { save, create, input, hooks, handlers, paseo, autoAgent } = await boot();
+  const set = await save({ ...input, members: [...input.members, { ...input.members[0], workspaceId: "api", alias: "api" }] });
+  const first = await create(set.id, "First"), second = await create(set.id, "Second");
+  const sessionId = second.selectedSessionId!;
+  const { currentState, projectRuntimeFor } = await import("../server/paseo/manager");
+  const project = await projectRuntimeFor(paseo, set.id, sessionId, "web");
+  const agent = { id: second.orchestratorAgentId, metadata: {
+    "workspace-set/role": "orchestrator", "workspace-set.setId": set.id, "workspace-set.sessionId": sessionId,
+  } };
+  const opened = await hooks.get("agent.open.before")({ request: { agentId: agent.id, metadata: agent.metadata, tools: [] } }, { paseo });
+  const submit = opened.tools.find((tool: any) => tool.name === "brief_submit");
+  const { structuredContent: { attentionId } } = await submit.execute({ title: "联调", detail: "同步接口" }, { agent, paseo });
+  const view = async (sessionId: string, projectId?: string) => (await currentState(paseo, { sessionId, projectId })).sets[0].attentions;
+  expect(await view(first.selectedSessionId!)).toEqual([]);
+  expect(await view(sessionId, project.projectId)).toEqual([]);
+  expect(await view(sessionId)).toMatchObject([{ id: attentionId, source: "brief", agentId: agent.id,
+    workspaceId: second.orchestratorWorkspaceId, detail: "同步接口", status: "pending" }]);
+  const resolve = handlers.get("workspace_set.attention.resolve");
+  const inputDecision = { setId: set.id, sessionId, attentionId, decision: "deny", message: "补充接口定义" };
+  await expect(resolve({ ...inputDecision, projectId: "web" }, { paseo })).rejects.toThrow("当前会话");
+  autoAgent.send.mockRejectedValueOnce(new Error("offline"));
+  await expect(resolve(inputDecision, { paseo })).rejects.toThrow("offline");
+  expect((await view(sessionId))[0].status).toBe("pending");
+  await resolve(inputDecision, { paseo });
+  expect((await view(sessionId))[0].status).toBe("deny");
+  const [text, delivery] = autoAgent.send.mock.calls.at(-1)! as unknown as [string, unknown];
+  expect(JSON.parse(text)).toMatchObject({ kind: "brief_decision", attentionId, decision: "deny", message: "补充接口定义" });
+  expect(delivery).toMatchObject({ activeTurnBehavior: "queue" });
+  await expect(resolve(inputDecision, { paseo })).rejects.toThrow("已处理");
+});
+
 it("shows pending native approvals from coordinators only in their own session and project", async () => {
   const { save, create, input, hooks, handlers, paseo, autoAgent } = await boot();
   const set = await save({ ...input, members: [...input.members, { ...input.members[0], workspaceId: "api", alias: "api" }] });

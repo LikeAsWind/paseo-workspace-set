@@ -1,6 +1,7 @@
 /** Paseo tool registration around copied Superagent routing and worker tools. */
 import { defineAgentTool, type AgentToolDefinition } from "@getpaseo/plugin/server";
 import { z } from "zod";
+import { sessionView } from "../shared/sessions";
 import type { PaseoRuntime } from "./paseo/runtime";
 import { blackboardFor, eventBusFor, runtimeFor } from "./paseo/manager";
 import type { SessionHierarchy } from "./paseo/hierarchy";
@@ -285,21 +286,28 @@ export function createOrchestratorTools(setId: string, runtime: PaseoRuntime, hi
         const attentionId = crypto.randomUUID();
         const now = new Date().toISOString();
         await mutatePluginState((state) => {
-          const set = state.sets.find((item) => item.id === setId);
-          if (!set) return state;
+          const set = state.sets.find((item) => item.id === setId && !item.deletion);
+          if (!set) throw new Error("团队不存在或正在删除");
+          const view = sessionView(set, runtime.sessionId, runtime.projectId);
+          if (!view.orchestratorAgentId || view.orchestratorAgentId !== runtime.coordinatorAgentId) throw new Error("协调器不属于当前会话");
           set.attentions.unshift({
             id: attentionId,
+            source: "brief",
+            workspaceId: runtime.projectId || view.orchestratorWorkspaceId,
+            agentId: view.orchestratorAgentId,
+            requestId: attentionId,
             title: `需求简报确认：${args.title}`,
             detail: args.detail,
             status: "pending",
             createdAt: now,
           });
-          return state;
         });
         const bus = await eventBusFor(runtime.paseo, setId);
         bus.emit({
           eventType: "brief.submitted",
           sessionId: runtime.sessionId || "default",
+          projectId: runtime.projectId,
+          agentId: runtime.coordinatorAgentId ?? undefined,
           source: "hub",
           target: "attentions",
           flowKind: "control",
