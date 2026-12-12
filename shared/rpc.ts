@@ -2,6 +2,7 @@ import { defineRpc, defineSubscription } from "@getpaseo/plugin";
 import { z } from "zod";
 import { SettingsSaveSchema, HistoryEntrySchema, TeamSectionsSchema, PromptStateSchema, PromptPreviewSchema, RepositoryLabelSchema } from "./management";
 import {
+  DeliverySchema,
   ConsoleDecisionSchema,
   ConsoleOverviewSchema,
   ConsoleSearchSchema,
@@ -225,6 +226,17 @@ export const consoleTicketsRpc = defineRpc({
     limit: z.number().int().min(1).max(200).default(20),
   }),
   output: listOutput(ConsoleTicketRowSchema),
+});
+export const consoleDeliveryRpc = defineRpc({
+  name: "workspace_set.console.delivery",
+  input: setIdInput.extend({ ticketId: z.string().min(1) }),
+  output: z.object({ items: z.array(DeliverySchema) }),
+});
+export const acceptDeliveryRpc = defineRpc({
+  name: "workspace_set.console.delivery.accept",
+  input: setIdInput.extend({ ticketId: z.string().min(1), head: z.string().min(1),
+    verification: z.string().trim().min(1).max(2000), noChangeReason: z.string().trim().max(1000).optional() }),
+  output: z.object({ ok: z.boolean() }),
 });
 export const retryDelegationRpc = defineRpc({
   name: "workspace_set.console.delegation.retry",

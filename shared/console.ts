@@ -149,6 +149,15 @@ export const ConsoleAssignmentSchema = z.object({
 });
 export type ConsoleAssignment = z.infer<typeof ConsoleAssignmentSchema>;
 
+export const DeliverySchema = z.object({
+  ticketId: z.string(), title: z.string(), project: z.string(), directory: z.string().optional(), error: z.string().optional(),
+  branch: z.string().optional(), base: z.string().optional(), head: z.string().optional(),
+  files: z.array(z.string()), totalFiles: z.number(), dirty: z.boolean(), reported: z.boolean(),
+  integrated: z.boolean().optional(), targetBranch: z.string().optional(), summary: z.string(),
+  acceptance: z.object({ head: z.string(), verification: z.string(), noChangeReason: z.string().optional(), at: z.string() }).optional(),
+});
+export type Delivery = z.infer<typeof DeliverySchema>;
+
 export const ConsoleTicketDetailSchema = ConsoleTicketRowSchema.extend({
   delegations: z.array(DelegationViewSchema).optional(),
   planStatus: z.string().optional(),

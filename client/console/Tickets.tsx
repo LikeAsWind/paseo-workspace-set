@@ -11,6 +11,7 @@ import type {
   ConsoleTicketRow,
 } from "../../shared/console";
 import { TextInput } from "@getpaseo/plugin/client/ui";
+import { DeliveryPanel } from "./DeliveryPanel";
 import { delegationLabel } from "../DelegationStatus";
 import { retryDelegationRpc, consoleTicketRpc, consoleTicketRetryRpc, consoleTicketsRpc, consoleTicketStopRpc } from "../../shared/rpc";
 import { Button, Glyph, Notice, Pill, Press, SkeletonBlock, errorMessage, useAction, type Ui } from "../ui";
@@ -762,6 +763,7 @@ export function TicketDetail({ ui, setId, ticketId, onBack, onOpenThread, onOpen
           })} />
         </> : null}
       </View>)}
+      <DeliveryPanel key={ticketId} ui={ui} setId={setId} ticketId={ticketId} />
       {error ? (
         <Notice ui={ui} icon="CircleAlert" message={`刷新失败（当前显示缓存内容）：${error}`} danger>
           <Button ui={ui} size="sm" title="重试" icon="RefreshCw" onPress={() => void load(true)} />

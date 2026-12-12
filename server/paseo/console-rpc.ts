@@ -3,7 +3,8 @@ import type { PluginHandlerContext, PluginServerContext } from "@getpaseo/plugin
 import { consoleSettingsSaveRpc, consolePolicyHistoryRpc, consolePromptsRpc, consolePromptsSaveRpc, consolePromptsPreviewRpc, consoleSourceLabelsRpc, consolePolicySyncRpc } from "../../shared/rpc";
 import { SettingsSaveSchema } from "../../shared/management";
 import { projectReadiness } from "./workspaces";
-import { retryDelegationRpc, projectReadinessRpc, stopSessionRpc } from "../../shared/rpc";
+import { inspectDelivery, acceptDelivery } from "./delivery";
+import { acceptDeliveryRpc, consoleDeliveryRpc, retryDelegationRpc, projectReadinessRpc, stopSessionRpc } from "../../shared/rpc";
 import { agentInstructions } from "./agent-prompt";
 import { settingsHistory, settingsRevision, teamPrompts, saveTeamPrompts } from "./management";
 import {
@@ -170,6 +171,25 @@ export function registerConsoleRpc(server: PluginServerContext): void {
       ticket.delegations = await (await hierarchyFor(paseo, setId, sessionId)).view(id);
     }
     return { ticket: ticket ?? null };
+  });
+  server.handle(consoleDeliveryRpc, async ({ setId, sessionId, projectId, ticketId }, { paseo }) => {
+    const hosts = await ticketHosts(paseo, setId, sessionId, projectId);
+    const owner = hosts.find(host => host.store.tickets.get(ticketId));
+    if (!owner) throw new Error("工单不存在");
+    const items = [];
+    for (const host of hosts) {
+      if (host.runtime.isControl) continue;
+      const tickets = owner.runtime.isControl
+        ? host.store.tickets.list().filter(row => host.store.triggers.get(row.origin.triggerId)?.meta.parentTicketId === ticketId)
+        : host === owner ? [owner.store.tickets.get(ticketId)!] : [];
+      for (const ticket of tickets) items.push(await inspectDelivery(host, ticket));
+    }
+    return { items };
+  });
+  server.handle(acceptDeliveryRpc, async (input, { paseo }) => {
+    const host = await ticketHost(paseo, input.setId, input.sessionId, input.projectId, input.ticketId);
+    if (!host || host.runtime.isControl) throw new Error("请验收具体项目的工单");
+    return acceptDelivery(host, input);
   });
   server.handle(retryDelegationRpc, async ({ setId, sessionId, projectId, ticketId, triggerId, note }, { paseo }) => {
     if (projectId) throw new Error("请在主协调器视图重新评估委派");
